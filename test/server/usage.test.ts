@@ -119,3 +119,61 @@ test('loadPricing reads the models map', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('loadPricing rejects entry with missing rate', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cn-pricing-'));
+  try {
+    const file = path.join(dir, 'pricing.json');
+    const { cacheRead: _omitted, ...partial } = PRICE;
+    writeFileSync(file, JSON.stringify({ models: { 'model-a': partial } }));
+    assert.throws(() => loadPricing(file), (err: unknown) =>
+      err instanceof Error && err.message.includes('model-a'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadPricing rejects negative or non-numeric rates', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cn-pricing-'));
+  try {
+    const file = path.join(dir, 'pricing.json');
+    for (const bad of [{ ...PRICE, output: -1 }, { ...PRICE, input: '10' }, { ...PRICE, cacheWrite: null }]) {
+      writeFileSync(file, JSON.stringify({ models: { 'model-a': bad } }));
+      assert.throws(() => loadPricing(file), /model-a/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('burnRate rejects non-positive window', () => {
+  assert.throws(() => burnRate([], 0, 0), RangeError);
+  assert.throws(() => burnRate([], 0, -1), RangeError);
+  assert.throws(() => burnRate([], 0, Number.NaN), RangeError);
+});
+
+test('group by session', () => {
+  const groups = groupBy([
+    row({ sessionId: 's2', inputTokens: 4 }),
+    row({ sessionId: 's1', inputTokens: 1 }),
+    row({ sessionId: 's1', inputTokens: 2 }),
+  ], 'session', table);
+  assert.deepEqual(groups.map((g) => [g.key, g.totals.headline]), [['s2', 4], ['s1', 3]]);
+});
+
+test('group by model separates models', () => {
+  const groups = groupBy([
+    row({ model: 'model-a', inputTokens: 5 }),
+    row({ model: 'model-b', inputTokens: 7 }),
+    row({ model: 'model-a', inputTokens: 5 }),
+  ], 'model', table);
+  assert.deepEqual(groups.map((g) => [g.key, g.totals.headline]), [['model-a', 10], ['model-b', 7]]);
+});
+
+test('ordering ties broken by key', () => {
+  const groups = groupBy([
+    row({ workspaceId: 'C:\\b', inputTokens: 5 }),
+    row({ workspaceId: 'C:\\a', inputTokens: 5 }),
+  ], 'workspace', table);
+  assert.deepEqual(groups.map((g) => g.key), ['C:\\a', 'C:\\b']);
+});

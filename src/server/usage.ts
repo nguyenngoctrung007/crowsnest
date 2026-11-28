@@ -70,12 +70,13 @@ export function groupBy(
   }
   const groups = [...buckets].map(([k, rs]) => ({ key: k, totals: totals(rs, table) }));
   if (key === 'day') groups.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  else groups.sort((a, b) => b.totals.headline - a.totals.headline);
+  else groups.sort((a, b) => (b.totals.headline - a.totals.headline) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return groups;
 }
 
 // Headline tokens per hour over the window (now - windowMs, now].
 export function burnRate(rows: Usage[], now: number, windowMs = 3_600_000): number {
+  if (!(windowMs > 0)) throw new RangeError(`windowMs must be > 0, got ${windowMs}`);
   let tokens = 0;
   for (const r of rows) {
     if (r.timestamp > now - windowMs && r.timestamp <= now) tokens += headlineOf(r);
