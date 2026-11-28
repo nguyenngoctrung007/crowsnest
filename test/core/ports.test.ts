@@ -55,3 +55,14 @@ test('CollectorRecord literals cover every kind (compile-time shape check)', () 
   sink.push(records);
   assert.deepEqual(received.map((r) => r.kind), ['session', 'job', 'workspace', 'usage', 'event']);
 });
+
+test('dataDir treats empty/unset LOCALAPPDATA as unset on win32', () => {
+  const want = 'C:\\Users\\u\\AppData\\Local\\crowsnest';
+  assert.equal(dataDir({ LOCALAPPDATA: '' }, 'win32', 'C:\\Users\\u'), want);
+  assert.equal(dataDir({}, 'win32', 'C:\\Users\\u'), want);
+});
+
+test('dataDir ignores a relative or empty XDG_DATA_HOME', () => {
+  assert.equal(dataDir({ XDG_DATA_HOME: 'rel/xdg' }, 'linux', '/home/u'), '/home/u/.local/share/crowsnest');
+  assert.equal(dataDir({ XDG_DATA_HOME: '' }, 'linux', '/home/u'), '/home/u/.local/share/crowsnest');
+});
