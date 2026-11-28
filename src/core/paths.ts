@@ -12,8 +12,9 @@ export function dataDir(
   const override = env.CROWSNEST_DATA_DIR;
   if (override) return override;
   if (platform === 'win32') {
-    return path.win32.join(env.LOCALAPPDATA ?? path.win32.join(home, 'AppData', 'Local'), 'crowsnest');
+    return path.win32.join(env.LOCALAPPDATA ? env.LOCALAPPDATA : path.win32.join(home, 'AppData', 'Local'), 'crowsnest');
   }
+  // XDG spec: a relative XDG_DATA_HOME is ignored.
   const xdg = env.XDG_DATA_HOME;
-  return path.posix.join(xdg ? xdg : path.posix.join(home, '.local', 'share'), 'crowsnest');
+  return path.posix.join(xdg && path.posix.isAbsolute(xdg) ? xdg : path.posix.join(home, '.local', 'share'), 'crowsnest');
 }

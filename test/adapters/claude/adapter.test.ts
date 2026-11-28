@@ -510,3 +510,73 @@ test('an unmapped subagent file falls back to agent-<id> after one reconcile', a
     assert.equal(s.job('agent-zz99')!.kind, 'subagent');
   }, 100));
 });
+
+test('old ended session whose transcript still exists is kept: second start emits nothing', async () => {
+  await withEnv(async (e) => {
+    const first = new Sink();
+    const a1 = adapter(e);
+    await a1.start(first);
+    await a1.stop();
+    assert.equal(first.session('sess-0001')!.status, 'ended');
+    assert.ok(e.cursors.get('claude:session:sess-0001'), 'older than 30 days, yet summary kept while the file exists');
+    const second = new Sink();
+    const a2 = adapter(e);
+    await a2.start(second);
+    await a2.stop();
+    assert.equal(second.of('usage').length, 0);
+    assert.equal(second.of('event').length, 0);
+    assert.ok(e.cursors.get('claude:session:sess-0001'));
+  });
+});
+
+test('startup GC removes summary and tail keys of an old session whose transcript was deleted', async () => {
+  await withEnv(async (e) => {
+    await running(e, async () => {});
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'sess-0001.jsonl');
+    assert.ok(e.cursors.get(`claude:tail:${file}`));
+    await fs.rm(file);
+    await running(e, async () => {});
+    assert.equal(e.cursors.get(`claude:tail:${file}`), null);
+    assert.equal(e.cursors.get('claude:session:sess-0001'), null);
+  });
+});
+
+test('a resumed session without a summary is rebuilt from a full re-read of its transcript', async () => {
+  await withEnv(async (e) => {
+    await running(e, async () => {});
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'sess-0001.jsonl');
+    assert.ok(e.cursors.get(`claude:tail:${file}`));
+    e.cursors.delete('claude:session:sess-0001');
+    e.alive.add(555);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
+      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    const s = new Sink();
+    const a = adapter(e);
+    await a.start(s);
+    await a.stop();
+    const got = s.session('sess-0001')!;
+    assert.equal(got.startedAt, Date.parse('2026-01-01T10:00:01.000Z'));
+    assert.equal(got.cwd, 'C:\demo\app');
+  });
+});
+
+test('settled sessions are evicted from the task/agent/meta maps', async () => {
+  await withEnv(async (e) => {
+    const a = adapter(e);
+    await a.start(new Sink());
+    try {
+      assert.equal(a._debugSizes().tasksOf('sess-0001'), 0);
+    } finally { await a.stop(); }
+  });
+});
+
+test('jobs set to unknown because their session died are re-evaluated when the session is alive again', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    assert.equal(s.job('running')!.status, 'unknown');
+    assert.equal(s.job('running')!.sessionId, 'sess-0001');
+    e.alive.add(555);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
+      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    await waitFor(() => s.job('running')!.status === 'running', 2000);
+  }, 50));
+});

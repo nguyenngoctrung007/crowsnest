@@ -26,12 +26,12 @@ export const HOOK_EVENTS: readonly string[] = [
 type Json = Record<string, unknown>;
 
 // Ownership marker: a hook command is ours iff, after normalizing backslashes to '/',
-// it contains both `crowsnest` and `hooks/hook-client`. Install uses it for idempotency
+// it contains, case-insensitively, both `crowsnest` and `hooks/hook-client`. Install uses it for idempotency
 // (and to replace stale commands), uninstall uses it to remove only our entries.
 // Anything else is the user's and is never touched.
 export function isOurs(command: unknown): boolean {
   if (typeof command !== 'string') return false;
-  const c = command.replaceAll('\\', '/');
+  const c = command.replaceAll('\\', '/').toLowerCase();
   return c.includes('crowsnest') && c.includes('hooks/hook-client');
 }
 
@@ -83,8 +83,9 @@ function loadSettings(file: string): Json | null {
 // Atomic: temp file next to the REAL file (a symlinked settings.json keeps its link), same mode as
 // the original, then rename over it. The temp file is removed if anything fails.
 function writeAtomic(file: string, obj: Json): void {
-  const real = realpathSync(file);
-  const mode = statSync(real).mode & 0o777;
+  // A missing file is created directly through the temp+rename path (no placeholder left behind on failure).
+  const real = existsSync(file) ? realpathSync(file) : file;
+  const mode = existsSync(real) ? statSync(real).mode & 0o777 : 0o666;
   const tmp = path.join(path.dirname(real), `${path.basename(real)}.tmp-${randomBytes(6).toString('hex')}`);
   try {
     writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode });
@@ -148,7 +149,6 @@ export function installHooks(
 
   const backupFile = existing !== null ? backup(settingsFile, now()) : null;
   settings.hooks = hooks;
-  if (existing === null) writeFileSync(settingsFile, '');
   writeAtomic(settingsFile, settings);
   return { backupFile, added };
 }

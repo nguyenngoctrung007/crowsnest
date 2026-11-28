@@ -287,3 +287,32 @@ test('uninstall refuses invalid json and writes nothing', () => {
     t.done();
   }
 });
+
+test('missing settings + failed write leaves no placeholder or temp file', () => {
+  const t = setup();
+  const m = mock.method(fs, 'renameSync', () => {
+    throw new Error('boom');
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installHooks(t.file, CMD, fixedNow), /boom/);
+  } finally {
+    m.mock.restore();
+    syncBuiltinESMExports();
+  }
+  try {
+    assert.deepEqual(readdirSync(t.dir), []);
+  } finally {
+    t.done();
+  }
+});
+
+test('marker is case-insensitive (CrowsNest checkout folder)', () => {
+  const cmd = '"C:\\Dev\\CrowsNest\\dist\\hooks\\Hook-Client.js"';
+  const t = setup(JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: cmd }] }] } }));
+  try {
+    assert.deepEqual(uninstallHooks(t.file, fixedNow), { removed: 1 });
+  } finally {
+    t.done();
+  }
+});

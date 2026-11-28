@@ -67,6 +67,7 @@ interface SessAcc {
   hookCwd: string | null;
   st: StatusState;
   openJobs: string[]; // ids of jobs still 'running'
+  unknownJobs?: string[]; // ids of jobs set to 'unknown' (session died): re-checked when the session lives again
 }
 // In-memory parser state, per session (pruned after 24 h, dropped when the session ends).
 interface Transient { pending: Set<string>; toolStarts: Map<string, number>; bg: Map<string, string> }
@@ -148,6 +149,8 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #pendingMeta = new Map<string, string>(); // job id -> meta path, for jobs not yet seen
   #agents = new Map<string, string | null>(); // agentId -> Agent tool_use id
   #tasks = new Map<string, TaskFile>(); // taskId -> latest task file
+  #fresh = new Set<string>(); // sessions created without a persisted summary
+  #rebuilt = new Set<string>(); // transcript files already re-read for such a session
 
   #out: CollectorRecord[] = [];
   #writes = new Map<string, string | null>();
@@ -243,11 +246,17 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     this.#debounce(abs, () => this.#onTaskFile(abs));
   }
 
-  // Startup GC: tail cursors of vanished files; summaries of sessions ended more than 30 days ago.
+  // Startup GC: tail cursors of vanished files; summaries of sessions ended more than 30 days ago whose
+  // transcripts are all gone (a session with an existing file keeps its summary, so nothing is re-read).
   async #gc(): Promise<void> {
     const del: [string, string | null][] = [];
+    const present = new Set<string>(); // session ids that still have a transcript file
     for (const [key] of this.#cursors.list(K.tail)) {
-      try { await fsp.stat(key.slice(K.tail.length)); } catch (e) {
+      try {
+        await fsp.stat(key.slice(K.tail.length));
+        const sid = (parseJson(this.#cursors.get(key)) as FileCursor | null)?.sid;
+        if (sid) present.add(sid);
+      } catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') del.push([key, null]);
       }
     }
@@ -255,7 +264,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     const gone = new Set<string>();
     for (const [key, raw] of this.#cursors.list(K.session)) {
       const acc = parseJson(raw) as SessAcc | null;
-      if (!acc || (acc.st?.status === 'ended' && acc.endedAt !== null && acc.endedAt < cutoff)) {
+      if (!acc || (acc.st?.status === 'ended' && acc.endedAt !== null && acc.endedAt < cutoff && !present.has(acc.id))) {
         del.push([key, null]);
         gone.add(key.slice(K.session.length));
       }
@@ -271,6 +280,11 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (Array.isArray(live)) del.push([K.live, JSON.stringify(live.filter((id) => !gone.has(id)).sort())]);
     }
     if (del.length) this.#cursors.setMany(del);
+  }
+
+  /** @internal sizes of in-memory maps, for tests. */
+  _debugSizes(): { tasksOf: (sid: string) => number } {
+    return { tasksOf: (sid) => [...this.#tasks.values()].filter((t) => t.sessionId === sid).length };
   }
 
   // ---------------------------------------------------------------- hooks
@@ -351,7 +365,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       try { for (const tf of await listTaskFiles(this.#paths.tempRoot)) this.#noteTask(tf); } catch { /* temp unreadable */ }
       for (const acc of this.#sessions.values()) {
         if (!this.#registry.has(acc.id)) this.#applyStatus(acc, { source: 'registry', status: null, alive: false, at: this.#now() });
-        for (const j of acc.openJobs) this.#jobRefresh.add(j);
+        this.#recheckJobs(acc);
       }
     } finally {
       this.#backfilling = false;
@@ -393,7 +407,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (gen < this.#generation) { this.#deferred.delete(f); await this.#processFile(f, true); }
     }
     await this.#refreshTasksFor(liveIds);
-    for (const sid of liveIds) for (const j of this.#sessions.get(sid)?.openJobs ?? []) this.#jobRefresh.add(j);
+    for (const sid of liveIds) { const a = this.#sessions.get(sid); if (a) this.#recheckJobs(a); }
     this.#prune();
     await this.#flush();
   }
@@ -469,7 +483,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       }
       const started = minOf(acc.startedAt, e.startedAt);
       if (started !== acc.startedAt) { acc.startedAt = started; this.#dirty.add(id); }
-      if (this.#alive.get(id) !== alive) for (const j of acc.openJobs) this.#jobRefresh.add(j);
+      if (this.#alive.get(id) !== alive) this.#recheckJobs(acc);
       this.#registry.set(id, e);
       this.#alive.set(id, alive);
       this.#applyStatus(acc, { source: 'registry', status: e.status, alive, at, waitingFor: e.waitingFor, updatedAt: e.statusUpdatedAt });
@@ -477,6 +491,11 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   }
 
   // ---------------------------------------------------------------- sessions
+
+  #recheckJobs(acc: SessAcc): void {
+    for (const j of acc.openJobs) this.#jobRefresh.add(j);
+    for (const j of acc.unknownJobs ?? []) this.#jobRefresh.add(j);
+  }
 
   #acc(id: string): SessAcc {
     let acc = this.#sessions.get(id);
@@ -489,6 +508,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       acc = { id, name: null, pid: null, lastPid: null, startedAt: null, lastActivityAt: null, endedAt: null, model: null,
         reg: null, tx: { entrypoint: null, version: null, cwd: null }, hookCwd: null, st: initialStatus(), openJobs: [] };
       this.#dirty.add(id);
+      this.#fresh.add(id);
     }
     this.#sessions.set(id, acc);
     return acc;
@@ -570,6 +590,13 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     try { st = await fsp.stat(abs); } catch { return true; }
     if (!st.isFile()) return true;
     let cur = this.#cursor(abs);
+    // R26: a transcript with a tail cursor but no summary for its session (resumed old session): re-read it from
+    // the start so the session is rebuilt from the whole transcript, not from the new lines only.
+    if (cur.offset > 0 && cur.sid && !this.#rebuilt.has(abs)
+      && (this.#fresh.has(cur.sid) || (!this.#sessions.has(cur.sid) && this.#cursors.get(K.session + cur.sid) === null))) {
+      this.#rebuilt.add(abs);
+      cur = { offset: 0, size: 0 };
+    }
     const ino = st.ino || undefined;
     const sameFile = cur.ino === undefined || ino === undefined || cur.ino === ino;
     if (sameFile && st.size === cur.size && cur.offset >= st.size && cur.mtimeMs === st.mtimeMs) return true;
@@ -611,6 +638,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       else if (headLen > 0) { const h = await headHash(abs, headLen); if (h) { next.headLen = headLen; next.head = h; } }
       cur = next;
       this.#files.set(abs, cur);
+      this.#rebuilt.add(abs); // only the first read of a file in this process may trigger the R26 reset
       this.#writes.set(K.tail + abs, JSON.stringify(cur));
       await this.#flush();
       if (!r.more) break;
@@ -892,6 +920,9 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     const open = acc.openJobs.includes(id);
     if (next.status === 'running' && !open) { acc.openJobs.push(id); this.#dirty.add(acc.id); }
     if (next.status !== 'running' && open) { acc.openJobs = acc.openJobs.filter((j) => j !== id); this.#dirty.add(acc.id); }
+    const unk = acc.unknownJobs?.includes(id) ?? false;
+    if (next.status === 'unknown' && !unk) { acc.unknownJobs = [...(acc.unknownJobs ?? []), id]; this.#dirty.add(acc.id); }
+    if (next.status !== 'unknown' && unk) { acc.unknownJobs = acc.unknownJobs!.filter((j) => j !== id); this.#dirty.add(acc.id); }
     const json = JSON.stringify(next);
     if (this.#jobEmitted.get(id) !== json) {
       this.#out.push({ kind: 'job', value: next });
@@ -950,7 +981,14 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       this.#sessEmitted.delete(id);
       this.#transient.delete(id);
       for (const f of this.#sessFiles.get(id) ?? []) if (!this.#retry.has(f) && !this.#deferred.has(f)) this.#files.delete(f);
+      for (const f of this.#sessFiles.get(id) ?? []) this.#rebuilt.delete(f);
+      this.#fresh.delete(id);
       this.#sessFiles.delete(id);
+      for (const [tid, tf] of this.#tasks) if (tf.sessionId === id) this.#tasks.delete(tid);
+      for (const [jid, meta] of this.#pendingMeta) {
+        const parts = path.relative(this.#paths.projectsDir, meta).split(path.sep);
+        if (parts.length === 4 && parts[1] === id) this.#pendingMeta.delete(jid);
+      }
     }
     for (const [id, b] of this.#jobs) {
       if (b.job.status === 'running' || this.#jobRefresh.has(id)) continue;
@@ -958,6 +996,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       this.#jobEmitted.delete(id);
       this.#jobWritten.delete(id);
       this.#jobAux.delete(id);
+      for (const [aid, jid] of this.#agents) if (jid === id) this.#agents.delete(aid);
     }
   }
 }

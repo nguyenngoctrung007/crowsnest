@@ -30,7 +30,8 @@ export async function readNewLines(
     let pos = offset; // next byte to read
     let consumed = 0;
 
-    while (pos < size && !(consumed >= maxBytes && lines.length > 0)) {
+    // Budget: stop once spent if we have lines, or if we are only skipping an over-long line (state carries over).
+    while (pos < size && !(consumed >= maxBytes && (lines.length > 0 || skipping))) {
       const { bytesRead } = await handle.read(buf, 0, Math.min(CHUNK, size - pos, consumed < maxBytes ? maxBytes - consumed : CHUNK), pos);
       if (bytesRead === 0) break;
       consumed += bytesRead;
