@@ -64,3 +64,120 @@ test('secret straddling the cut is still redacted', () => {
   assert.ok(!out.includes('ghp_'));
   assert.ok(out.length <= 150);
 });
+
+// ---- Fix round 1 ----
+const hv = 'hunter' + '2';
+
+test('redacts quoted and JSON values, keeping the key', () => {
+  assert.equal(redact('{"password": "' + hv + '"}'), '{"password": ' + R + '}');
+  assert.equal(redact('{"api_key":"abcd1234efgh"}'), '{"api_key":' + R + '}');
+  assert.equal(redact('password="my secret pass"'), 'password=' + R);
+  assert.equal(redact("password: 'abc def'"), 'password: ' + R);
+  assert.equal(redact('DB_PASSWORD = "x y"'), 'DB_PASSWORD = ' + R);
+  assert.equal(redact('--token "abc def" next'), '--token ' + R + ' next');
+  assert.equal(redact('password="a \\" b c" tail'), 'password=' + R + ' tail');
+  assert.equal(redact('password="unterminated secret'), 'password=' + R);
+});
+
+test('redacts embedded key names', () => {
+  for (const k of ['accessToken', 'secretKey', 'authToken', 'apiToken', 'clientSecret', 'mypassword', 'DB_PASSWORD', 'auth', 'x-auth', 'auth_token']) {
+    assert.equal(redact(k + '=abc123XYZ'), k + '=' + R, k);
+  }
+  assert.equal(redact('x-api-key: abc123'), 'x-api-key: ' + R);
+  assert.equal(redact('PASSWORD=abc'), 'PASSWORD=' + R);
+  assert.equal(redact('Api-Key: abc'), 'Api-Key: ' + R);
+});
+
+test('does not redact prose that merely contains key substrings', () => {
+  for (const s of ['author: Jane', 'tokenize(text)', 'the password is required', 'authority = none']) {
+    assert.equal(redact(s), s, s);
+  }
+});
+
+test('redacts Authorization header values to end of line', () => {
+  assert.equal(redact('Authorization: Basic dXNlcjpwYXNz\nnext'), 'Authorization: ' + R + '\nnext');
+  assert.equal(redact('Authorization: Bearer x'), 'Authorization: ' + R);
+  assert.equal(redact('Authorization: Token x y z'), 'Authorization: ' + R);
+});
+
+test('unquoted values end only at whitespace or quotes; & ends in URLs', () => {
+  assert.equal(redact('password=ab;cdef12'), 'password=' + R);
+  assert.equal(redact('password=ab,cd&ef rest'), 'password=' + R + ' rest');
+  assert.equal(redact('https://x/?token=abc&page=2'), 'https://x/?token=' + R + '&page=2');
+  assert.equal(redact('https://x/?a=1&token=abc&page=2'), 'https://x/?a=1&token=' + R + '&page=2');
+});
+
+test('redacts URL credentials', () => {
+  assert.equal(redact('postgres://user:' + hv + '@db/x'), 'postgres://user:' + R + '@db/x');
+});
+
+test('hex in key=value position is always redacted; bare hex is kept', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  assert.equal(redact('token=' + sha), 'token=' + R);
+  assert.equal(redact('"secret": "' + sha + '"'), '"secret": ' + R);
+  assert.equal(redact('commit ' + sha), 'commit ' + sha);
+});
+
+test('orphan PEM header redacts to end of text', () => {
+  assert.equal(redact('a -----BEGIN PRIVATE KEY-----\nMIIE\nmore'), 'a ' + R);
+  assert.equal(redact('-----BEGIN OPENSSH PRIVATE KEY-----'), R);
+});
+
+test('adversarial 1 MB input redacts quickly', () => {
+  const inputs = [
+    '-----BEGIN RSA PRIVATE KEY----- '.repeat(Math.ceil(1_000_000 / 32)),
+    'password '.repeat(111_112),
+    'password="'.repeat(100_000),
+    'a.b-c_'.repeat(170_000),
+    'x='.repeat(500_000),
+    'a'.repeat(1_000_000),
+    ' '.repeat(1_000_000) + 'password',
+  ];
+  for (const input of inputs) {
+    const t0 = performance.now();
+    redact(input);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `took ${ms}ms for ${input.slice(0, 12)}`);
+  }
+});
+
+test('snippet bounds input to 64 KiB before redacting', () => {
+  const t0 = performance.now();
+  const out = snippet('password '.repeat(200_000));
+  assert.ok(performance.now() - t0 < 500);
+  assert.ok(out !== null && out.length <= 150);
+  const tail = snippet(' '.repeat(65_000) + 'ghp_' + 'c'.repeat(36) + ' end');
+  assert.ok(tail !== null && !tail.includes('ghp') && !tail.includes('ccc'));
+  const cut = snippet(' '.repeat(65_530) + ' ghp_' + 'c'.repeat(36));
+  assert.ok(cut !== null && !cut.includes('gh') && !cut.includes('cc'));
+});
+
+test('provider shapes: AWS temp, Stripe, Google', () => {
+  const cases: Array<[string, string]> = [
+    ['ASIA' + 'ABCDEFGHIJKLMNOP', R],
+    ['sk_' + 'live_' + 'a1B2c3D4e5F6g7H8', R],
+    ['sk_' + 'test_' + 'a1B2c3D4e5F6g7H8', R],
+    ['rk_' + 'live_' + 'a1B2c3D4e5F6g7H8', R],
+    ['rk_' + 'test_' + 'a1B2c3D4e5F6g7H8', R],
+    ['k AIza' + 'SyA-1234567890abcdefghijklmnopqrstu', 'k ' + R],
+  ];
+  for (const [i, e] of cases) assert.equal(redact(i), e, i);
+});
+
+test('snippet truncation never leaves a lone surrogate', () => {
+  const out = snippet('a'.repeat(148) + '😀' + 'b'.repeat(20));
+  assert.ok(out !== null);
+  assert.equal(out, 'a'.repeat(148) + '…');
+  assert.ok(!/[\ud800-\udbff]…$/.test(out));
+});
+
+test('secret straddling the cut leaves no prefix, even mid-secret', () => {
+  const aws = 'AKIA' + 'ABCDEFGHIJKLMNOP';
+  const a = snippet('x'.repeat(133) + ' ' + aws);
+  assert.ok(a !== null && !a.includes('AKI') && !a.includes('ABC'));
+  const gh = 'ghp_' + 'b'.repeat(36);
+  const b = snippet('x'.repeat(146) + ' ' + gh);
+  assert.ok(b !== null && !b.includes('gh') && !b.includes('bb'));
+  const c = snippet('x'.repeat(130) + ' password=' + 'secretvalue123');
+  assert.ok(c !== null && !c.includes('secretv'));
+});
