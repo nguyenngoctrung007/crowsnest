@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { MIGRATIONS } from '../../src/server/store/schema.ts';
+import { Store } from '../../src/server/store/store.ts';
+import type { CollectorRecord } from '../../src/core/ports.ts';
+import type { Job, Session, TimelineEvent, Usage, Workspace } from '../../src/core/model.ts';
+
+const session = (o: Partial<Session> = {}): Session => ({
+  id: 's1', agentKind: 'claude-code', agentVersion: '2.0.0', mode: 'interactive', cwd: 'C:\\Dự án\\my app',
+  workspaceId: 'c:\\Dự án\\my app', name: null, entrypoint: 'cli', pid: 42, status: 'working', statusSource: 'hook',
+  waitingReason: null, startedAt: 1000, lastActivityAt: 2000, endedAt: null, model: 'opus', ...o });
+const workspace = (o: Partial<Workspace> = {}): Workspace => ({
+  id: 'c:\\w', path: 'C:\\w', repoRoot: 'C:\\w', remoteUrl: 'git@x:y.git', isWorktree: false, branch: 'main',
+  dirty: false, ahead: 0, behind: 1, lastCheckedAt: 5, ...o });
+const usage = (o: Partial<Usage> = {}): Usage => ({
+  messageId: 'm1', sessionId: 's1', jobId: null, model: 'opus', timestamp: 1500, inputTokens: 1, outputTokens: 2,
+  cacheCreationTokens: 3, cacheReadTokens: 4, thinkingTokens: 1, ...o });
+const event = (o: Partial<TimelineEvent> = {}): TimelineEvent => ({
+  id: 'e1', sessionId: 's1', jobId: null, timestamp: 100, type: 'tool_call', toolName: 'Bash', durationMs: null,
+  snippet: 'ls', detailRef: null, ...o });
+const job = (o: Partial<Job> = {}): Job => ({
+  id: 'j1', sessionId: 's1', kind: 'background_command', description: 'd', status: 'running', exitCode: null,
+  startedAt: 1, endedAt: null, outputRef: null, ...o });
+
+test('apply upserts session and returns it as changed', () => {
+  const s = Store.open(':memory:');
+  const changed = s.apply([{ kind: 'session', value: session() }]);
+  assert.deepEqual(changed, [{ kind: 'session', value: session() }]);
+  assert.deepEqual(s.getSession('s1'), session());
+  assert.equal(s.getSession('nope'), null);
+  s.close();
+});
+
+test('apply returns nothing when record is identical', () => {
+  const s = Store.open(':memory:');
+  const recs: CollectorRecord[] = [{ kind: 'session', value: session() }, { kind: 'workspace', value: workspace() },
+    { kind: 'job', value: job() }, { kind: 'event', value: event() }, { kind: 'usage', value: usage() }];
+  assert.equal(s.apply(recs).length, 5);
+  assert.deepEqual(s.apply(recs), []);
+  const upd = s.apply([{ kind: 'session', value: session({ status: 'idle' }) }]);
+  assert.equal(upd.length, 1);
+  assert.equal(s.getSession('s1')?.status, 'idle');
+  assert.deepEqual(s.getJob('j1'), job());
+  assert.deepEqual(s.getEvent('e1'), event());
+  assert.deepEqual(s.listWorkspaces(), [workspace()]);
+  s.close();
+});
+
+test('usage with same messageId is stored once', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'session', value: session() }]);
+  assert.equal(s.apply([{ kind: 'usage', value: usage() }]).length, 1);
+  assert.equal(s.apply([{ kind: 'usage', value: usage({ inputTokens: 99 }) }]).length, 0);
+  const rows = s.usageRows({ from: 0, to: 9999 });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.inputTokens, 1);
+  assert.equal(rows[0]!.workspaceId, 'c:\\Dự án\\my app');
+  assert.equal(s.usageRows({ from: 2000, to: 3000 }).length, 0);
+  s.close();
+});
+
+test('null workspaceId does not overwrite remembered workspace', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'session', value: session() }, { kind: 'workspace', value: workspace() }]);
+  s.apply([{ kind: 'session', value: session({ workspaceId: null, status: 'ended' }) },
+    { kind: 'workspace', value: workspace({ repoRoot: null, remoteUrl: null, branch: 'dev' }) }]);
+  const got = s.getSession('s1')!;
+  assert.equal(got.workspaceId, 'c:\\Dự án\\my app');
+  assert.equal(got.status, 'ended');
+  const w = s.listWorkspaces()[0]!;
+  assert.equal(w.repoRoot, 'C:\\w');
+  assert.equal(w.remoteUrl, 'git@x:y.git');
+  assert.equal(w.branch, 'dev');
+  s.close();
+});
+
+test('listEvents pages by timestamp desc', () => {
+  const s = Store.open(':memory:');
+  s.apply([1, 2, 3, 4, 5].map((n): CollectorRecord => ({ kind: 'event',
+    value: event({ id: `e${n}`, timestamp: n * 10, type: n % 2 ? 'tool_call' : 'user_message' }) })));
+  assert.deepEqual(s.listEvents('s1', { limit: 2 }).map((e) => e.id), ['e5', 'e4']);
+  assert.deepEqual(s.listEvents('s1', { before: 40, limit: 2 }).map((e) => e.id), ['e3', 'e2']);
+  assert.deepEqual(s.listEvents('s1', { limit: 10, types: ['tool_call'] }).map((e) => e.id), ['e5', 'e3', 'e1']);
+  s.close();
+});
+
+test('list filters for sessions and jobs', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'session', value: session() },
+    { kind: 'session', value: session({ id: 's2', mode: 'automated', status: 'idle' }) },
+    { kind: 'job', value: job() }, { kind: 'job', value: job({ id: 'j2', status: 'failed', startedAt: 50 }) }]);
+  assert.equal(s.listSessions().length, 2);
+  assert.deepEqual(s.listSessions({ mode: 'automated' }).map((x) => x.id), ['s2']);
+  assert.deepEqual(s.listSessions({ status: ['working'] }).map((x) => x.id), ['s1']);
+  assert.deepEqual(s.listJobs({ status: ['failed'] }).map((x) => x.id), ['j2']);
+  assert.deepEqual(s.listJobs({ sessionId: 's1', since: 10 }).map((x) => x.id), ['j2']);
+  s.close();
+});
+
+test('cursors round-trip', () => {
+  const s = Store.open(':memory:');
+  assert.equal(s.getCursor('a'), null);
+  s.setCursor('a', '10');
+  s.setCursor('a', '20');
+  assert.equal(s.getCursor('a'), '20');
+  s.close();
+});
+
+test('opening an existing db re-runs no migrations', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cn-store-'));
+  const file = join(dir, 'db.sqlite');
+  try {
+    const a = Store.open(file);
+    a.apply([{ kind: 'session', value: session() }]);
+    a.close();
+    const raw = new DatabaseSync(file);
+    const v1 = raw.prepare('SELECT schema_version AS v FROM meta').all();
+    raw.close();
+    const b = Store.open(file);
+    assert.equal(b.getSession('s1')?.id, 's1');
+    b.close();
+    const raw2 = new DatabaseSync(file);
+    const v2 = raw2.prepare('SELECT schema_version AS v FROM meta').all();
+    raw2.close();
+    assert.deepEqual(v1.map((r) => ({ ...r })), [{ v: MIGRATIONS.length }]);
+    assert.deepEqual(v2, v1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('all queries use bound parameters', () => {
+  const s = Store.open(':memory:');
+  const evil = "'; DROP TABLE sessions;--";
+  s.apply([{ kind: 'session', value: session({ id: evil }) }, { kind: 'event', value: event({ sessionId: evil }) }]);
+  assert.equal(s.getSession(evil)?.id, evil);
+  assert.equal(s.listEvents(evil, { limit: 5 }).length, 1);
+  assert.equal(s.listSessions().length, 1);
+  s.setCursor(evil, evil);
+  assert.equal(s.getCursor(evil), evil);
+  s.close();
+});
+
+test('apply returns the stored row and ignores COALESCE-kept nulls', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'session', value: session() }, { kind: 'workspace', value: workspace() }]);
+  assert.deepEqual(s.apply([{ kind: 'session', value: session({ workspaceId: null }) },
+    { kind: 'workspace', value: workspace({ repoRoot: null, remoteUrl: null }) }]), []);
+  const out = s.apply([{ kind: 'session', value: session({ workspaceId: null, status: 'idle' }) },
+    { kind: 'workspace', value: workspace({ repoRoot: null, branch: 'dev' }) }]);
+  assert.equal(out.length, 2);
+  assert.equal((out[0]!.value as Session).workspaceId, 'c:\\Dự án\\my app');
+  assert.equal((out[1]!.value as Workspace).repoRoot, 'C:\\w');
+  s.close();
+});
+
+test('failed batch rolls back and propagates the original error', () => {
+  const s = Store.open(':memory:');
+  const bad = session({ id: 's2', agentKind: null as unknown as string });
+  assert.throws(() => s.apply([{ kind: 'session', value: session() }, { kind: 'session', value: bad }]),
+    /NOT NULL/);
+  assert.equal(s.getSession('s1'), null);
+  assert.equal(s.apply([{ kind: 'session', value: session() }]).length, 1);
+  s.close();
+});
+
+test('listEvents pages across equal timestamps via beforeId and clamps limit', () => {
+  const s = Store.open(':memory:');
+  s.apply(['a', 'b', 'c', 'd'].map((id): CollectorRecord => ({ kind: 'event', value: event({ id, timestamp: 10 }) })));
+  const p1 = s.listEvents('s1', { limit: 2 });
+  assert.deepEqual(p1.map((e) => e.id), ['d', 'c']);
+  const last = p1[1]!;
+  const p2 = s.listEvents('s1', { before: last.timestamp, beforeId: last.id, limit: 2 });
+  assert.deepEqual(p2.map((e) => e.id), ['b', 'a']);
+  assert.equal(s.listEvents('s1', { limit: 0 }).length, 1);
+  assert.equal(s.listEvents('s1', { limit: -5 }).length, 1);
+  s.close();
+});
