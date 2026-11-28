@@ -27,4 +27,5 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX idx_events_session_ts ON events(session_id, timestamp);
   CREATE INDEX idx_usage_ts ON usage(timestamp);
   CREATE INDEX idx_jobs_session ON jobs(session_id);`,
+  'CREATE INDEX idx_usage_session ON usage(session_id); CREATE INDEX idx_usage_job ON usage(job_id);',
 ];

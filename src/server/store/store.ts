@@ -162,6 +162,26 @@ export class Store {
     return this.#all(`SELECT * FROM jobs${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
       ORDER BY started_at DESC, id`, ...p).map(toJob);
   }
+  // Jobs still running, or ended at or after `since`.
+  listActiveJobs(since: number): Job[] {
+    return this.#all("SELECT * FROM jobs WHERE status = 'running' OR ended_at >= ? ORDER BY started_at DESC, id", since)
+      .map(toJob);
+  }
+
+  // Most frequent model per job among its usage rows; ties go to the model seen latest.
+  jobModels(jobIds: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    const ids = [...new Set(jobIds)];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.#all(`SELECT job_id, model, COUNT(*) AS n, MAX(timestamp) AS last FROM usage
+        WHERE job_id IN (${marks(chunk.length)}) AND model IS NOT NULL GROUP BY job_id, model
+        ORDER BY job_id, n DESC, last DESC`, ...chunk);
+      for (const r of rows) if (!out.has(r.job_id as string)) out.set(r.job_id as string, r.model as string);
+    }
+    return out;
+  }
+
   getJob(id: string): Job | null {
     const r = this.#get('SELECT * FROM jobs WHERE id = ?', id);
     return r ? toJob(r) : null;

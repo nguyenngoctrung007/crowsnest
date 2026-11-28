@@ -76,6 +76,9 @@ function decodeSegments(raw: string): string[] | null {
 }
 
 export async function startServer(opts: ServerOptions): Promise<RunningServer> {
+  if (opts.tz !== undefined) {
+    try { new Intl.DateTimeFormat('en-CA', { timeZone: opts.tz }); } catch { throw new Error(`Invalid time zone: ${opts.tz}`); }
+  }
   const ctx: ApiContext = { store: opts.store, collector: opts.collector, pricing: opts.pricing, tz: opts.tz };
   const hub = new SseHub();
   let webRoot: string | null = null;
@@ -150,7 +153,8 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     res.end(file.body);
   }
 
-  const server = createServer((req, res) => {
+  // connectionsCheckingInterval makes headersTimeout/requestTimeout fire promptly (default check is every 30 s)
+  const server = createServer({ connectionsCheckingInterval: 1_000 }, (req, res) => {
     handle(req, res).catch((e: unknown) => {
       // generic messages only: never a stack trace or a filesystem path
       if (e instanceof HttpError) sendError(res, e.status, e.message);
@@ -161,6 +165,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
   server.maxHeadersCount = 64;
+  server.maxConnections = 128;
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

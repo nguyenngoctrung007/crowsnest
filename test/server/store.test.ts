@@ -189,3 +189,43 @@ test('usageForSession returns that session rows ordered by time', () => {
   assert.deepEqual(s.usageForSession('nope'), []);
   s.close();
 });
+
+test('usage session index exists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crowsnest-idx-'));
+  try {
+    Store.open(join(dir, 'db.sqlite')).close();
+    const raw = new DatabaseSync(join(dir, 'db.sqlite'));
+    const idx = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_session'").all();
+    raw.close();
+    assert.equal(idx.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('jobModels picks the most frequent model per job, ties to the latest', () => {
+  const s = Store.open(':memory:');
+  s.apply([
+    { kind: 'usage', value: usage({ messageId: 'a', jobId: 'j1', model: 'sonnet', timestamp: 1 }) },
+    { kind: 'usage', value: usage({ messageId: 'b', jobId: 'j1', model: 'sonnet', timestamp: 2 }) },
+    { kind: 'usage', value: usage({ messageId: 'c', jobId: 'j1', model: 'haiku', timestamp: 9 }) },
+    { kind: 'usage', value: usage({ messageId: 'd', jobId: 'j2', model: 'haiku', timestamp: 1 }) },
+    { kind: 'usage', value: usage({ messageId: 'e', jobId: 'j2', model: 'opus', timestamp: 5 }) },
+    { kind: 'usage', value: usage({ messageId: 'f', jobId: 'j3', model: null, timestamp: 5 }) },
+    { kind: 'usage', value: usage({ messageId: 'g', jobId: null, model: 'opus', timestamp: 5 }) },
+  ]);
+  const m = s.jobModels(['j1', 'j2', 'j3', 'nope']);
+  assert.deepEqual([...m].sort(), [['j1', 'sonnet'], ['j2', 'opus']]);
+  assert.equal(s.jobModels([]).size, 0);
+  const many = Array.from({ length: 1200 }, (_, i) => `x${i}`).concat('j1');
+  assert.equal(s.jobModels(many).get('j1'), 'sonnet');
+  s.close();
+});
+
+test('listActiveJobs returns running jobs and jobs ended since', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'job', value: job({ id: 'run', status: 'running', endedAt: null }) },
+    { kind: 'job', value: job({ id: 'new', status: 'failed', endedAt: 500 }) },
+    { kind: 'job', value: job({ id: 'old', status: 'succeeded', endedAt: 10 }) },
+    { kind: 'job', value: job({ id: 'unk', status: 'unknown', endedAt: null }) }]);
+  assert.deepEqual(s.listActiveJobs(100).map((j) => j.id).sort(), ['new', 'run']);
+  s.close();
+});

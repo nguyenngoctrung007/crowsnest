@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect } from 'node:net';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startServer, type ServerOptions } from '../../src/server/http.ts';
@@ -140,6 +140,8 @@ test('rejects foreign Origin and cross-site fetches', async () => {
     assert.equal((await send(c.port, '/api/overview', { headers: { 'sec-fetch-site': 'same-site' } })).status, 403);
     assert.equal((await send(c.port, '/api/overview', { headers: { 'sec-fetch-site': 'same-origin' } })).status, 200);
     assert.equal((await send(c.port, '/', { headers: { 'sec-fetch-site': 'none' } })).status, 200);
+    assert.equal((await send(c.port, '/api/overview', { headers: { 'sec-fetch-site': 'Cross-Site' } })).status, 403);
+    assert.equal((await send(c.port, '/api/overview', { headers: { 'sec-fetch-site': 'SAME-SITE' } })).status, 403);
   } finally { await c.close(); }
 });
 
@@ -189,7 +191,7 @@ test('rejects oversize hook body', async () => {
       for (let i = 0; i < 20; i++) req.write('y'.repeat(8 * 1024));
       req.end();
     });
-    assert.ok(streamed === 413 || streamed === 'ECONNRESET' || streamed === 'EPIPE', String(streamed));
+    assert.equal(streamed, 413);
     await tick();
     assert.equal(c.collector.hooks.length, 0);
     // server still healthy
@@ -274,7 +276,7 @@ test('static path traversal blocked', async () => {
       '/assets%2f..%2f..%2fsecret.txt', '/../secret.txt', '/./index.html', '/index.html%00', '/index.html%00.js',
       '/%E0%A4%A', '/index.html::$DATA', '/C:%5cWindows%5cwin.ini', '/.env', '//secret.txt', '/assets//app-1.js']) {
       const r = await send(c.port, p);
-      assert.ok(r.status === 404 || r.status === 400, `${p} -> ${r.status}`);
+      assert.equal(r.status, 404, p);
       assert.ok(!r.body.includes('secret'), p);
       assert.ok(!r.body.includes('<title>'), `${p} must not fall back to index`);
     }
@@ -490,4 +492,76 @@ test('loadOrCreateHookToken creates a 0600 hex token once', () => {
     assert.match(t2, /^[0-9a-f]{64}$/);
     assert.notEqual(t2, t1);
   } finally { rmSync(path.dirname(dir), { recursive: true, force: true }); }
+});
+
+function rawExchange(port: number, data: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const s = connect({ host: '127.0.0.1', port });
+    let out = '';
+    s.setEncoding('utf8');
+    s.on('data', (d: string) => (out += d));
+    s.on('end', () => resolve(out));
+    s.on('close', () => resolve(out));
+    s.on('error', reject);
+    s.end(data);
+  });
+}
+
+test('rejects duplicate Host headers', async () => {
+  const c = await setup();
+  try {
+    const out = await rawExchange(c.port,
+      `GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1:${c.port}\r\nHost: evil.example\r\nConnection: close\r\n\r\n`);
+    assert.match(out, /^HTTP\/1\.1 400 /);
+    const ok = await rawExchange(c.port, `GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1:${c.port}\r\nConnection: close\r\n\r\n`);
+    assert.match(ok, /^HTTP\/1\.1 200 /);
+  } finally { await c.close(); }
+});
+
+test('invalid tz fails at startup', async () => {
+  const store = Store.open(':memory:');
+  try {
+    await assert.rejects(startServer({ port: 0, store, collector: new FakeCollector(), pricing: {}, webRoot: null,
+      hookToken: TOKEN, tz: 'Mars/Olympus_Mons' }), /invalid time zone/i);
+  } finally { store.close(); }
+});
+
+// headersTimeout is 10 s; with connectionsCheckingInterval 1 s a trickling client is cut well before
+// requestTimeout (30 s). Bounded at 14 s so a regression fails instead of hanging.
+test('trickled headers are cut by headersTimeout', { timeout: 20_000 }, async () => {
+  const c = await setup();
+  try {
+    const started = Date.now();
+    const closedAfter = await new Promise<number>((resolve, reject) => {
+      const s = connect({ host: '127.0.0.1', port: c.port });
+      s.on('error', () => {});
+      s.on('close', () => { clearInterval(drip); clearTimeout(guard); resolve(Date.now() - started); });
+      s.write(`GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1:${c.port}\r\n`);
+      const drip = setInterval(() => s.write('X-A: b\r\n'), 500);
+      const guard = setTimeout(() => { clearInterval(drip); s.destroy(); reject(new Error('not closed within 14 s')); }, 14_000);
+    });
+    assert.ok(closedAfter >= 9_000 && closedAfter < 14_000, String(closedAfter));
+  } finally { await c.close(); }
+});
+
+test('hook token file: symlink is replaced, existing file tightened', () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'crowsnest-tok2-'));
+  const dir = path.join(base, 'data dir');
+  try {
+    mkdirSync(dir);
+    const target = path.join(base, 'elsewhere.txt');
+    writeFileSync(target, 'b'.repeat(64));
+    let linked = true;
+    try { symlinkSync(target, path.join(dir, 'hook-token')); } catch { linked = false; } // Windows without privilege
+    if (linked) {
+      const t = loadOrCreateHookToken(dir);
+      assert.notEqual(t, 'b'.repeat(64));
+      assert.equal(lstatSync(path.join(dir, 'hook-token')).isSymbolicLink(), false);
+      assert.equal(readFileSync(target, 'utf8'), 'b'.repeat(64)); // never wrote through the link
+    }
+    rmSync(path.join(dir, 'hook-token'), { force: true });
+    writeFileSync(path.join(dir, 'hook-token'), 'c'.repeat(64), { mode: 0o644 });
+    assert.equal(loadOrCreateHookToken(dir), 'c'.repeat(64));
+    if (process.platform !== 'win32') assert.equal(statSync(path.join(dir, 'hook-token')).mode & 0o777, 0o600);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

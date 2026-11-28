@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 
@@ -22,6 +22,7 @@ export interface Rejection { status: number; error: string }
 // - Origin, when present, must be our own origin; the hook route accepts no Origin at all.
 // - Sec-Fetch-Site cross-site / same-site (another local port is "same-site") is refused.
 export function checkRequest(req: IncomingMessage, port: number, isHook: boolean): Rejection | null {
+  if (req.headersDistinct.host?.length !== 1) return { status: 400, error: 'bad request' };
   const host = req.headers.host?.toLowerCase();
   if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return { status: 421, error: 'misdirected request' };
   const origin = req.headers.origin;
@@ -30,7 +31,7 @@ export function checkRequest(req: IncomingMessage, port: number, isHook: boolean
     const o = origin.toLowerCase();
     if (o !== `http://127.0.0.1:${port}` && o !== `http://localhost:${port}`) return { status: 403, error: 'forbidden' };
   }
-  const site = req.headers['sec-fetch-site'];
+  const site = req.headers['sec-fetch-site']?.toLowerCase();
   if (site === 'cross-site' || site === 'same-site') return { status: 403, error: 'forbidden' };
   return null;
 }
@@ -47,17 +48,24 @@ export function tokenMatches(given: string | string[] | undefined, expected: str
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 
 // Reads <dir>/hook-token, creating it (32 random bytes, hex, mode 0600) when missing or malformed.
+// A valid existing regular file is tightened to 0600 (no-op on Windows). Anything else at that path
+// (symlink, malformed file) is unlinked and the token is recreated with O_EXCL, so we never write
+// through a link planted there.
 export function loadOrCreateHookToken(dir: string): string {
   const file = path.join(dir, 'hook-token');
-  try {
+  let st: Stats | null = null;
+  try { st = lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  if (st?.isDirectory()) throw new Error('hook-token path is a directory');
+  if (st?.isFile()) {
     const existing = readFileSync(file, 'utf8').trim();
-    if (TOKEN_RE.test(existing)) return existing;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    if (TOKEN_RE.test(existing)) {
+      if (process.platform !== 'win32') chmodSync(file, 0o600);
+      return existing;
+    }
   }
+  if (st) unlinkSync(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const token = randomBytes(32).toString('hex');
-  writeFileSync(file, token, { mode: 0o600 });
-  chmodSync(file, 0o600); // mode only applies on creation; tighten an existing file too
+  writeFileSync(file, token, { mode: 0o600, flag: 'wx' });
   return token;
 }

@@ -47,7 +47,7 @@ function overview(c: ApiContext): ApiResult {
   const now = Date.now();
   const all = c.store.listSessions();
   const sessions = all.filter((s) => s.status !== 'ended' || (s.endedAt ?? s.lastActivityAt ?? 0) >= now - HOUR);
-  const jobs = c.store.listJobs({}).filter((j) => j.status === 'running' || (j.endedAt !== null && j.endedAt >= now - HOUR));
+  const jobs = c.store.listActiveJobs(now - HOUR);
   return ok({
     sessions,
     jobs: jobViews(c.store, jobs),
