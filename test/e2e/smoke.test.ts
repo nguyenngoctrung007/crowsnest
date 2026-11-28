@@ -70,6 +70,13 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
   const projectDir = path.join(claudeHome, 'projects', 'C--demo-app');
   for (const d of [dataDir, tasksDir, sessionsDir, projectDir]) mkdirSync(d, { recursive: true });
 
+  // Day boundary: fixture timestamps are "now" and must all fall on one local calendar day, so never run within 10 s of local midnight.
+  for (;;) {
+    const d = new Date();
+    const sinceMidnight = d.getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    if (sinceMidnight >= 10_000 && sinceMidnight <= 86_400_000 - 10_000) break;
+    await sleep(1000);
+  }
   const now = Date.now();
   const transcript = path.join(projectDir, `${SID_A}.jsonl`);
   const outFile = path.join(tasksDir, 'job127.output');
@@ -90,8 +97,11 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
     entrypoint: 'cli', version: '2.1.0', updatedAt: now, statusUpdatedAt: now, ...extra,
   });
   writeFileSync(path.join(sessionsDir, `${process.pid}.json`), JSON.stringify(reg(SID_A, { status: 'busy', name: 'Smoke A' })));
-  writeFileSync(path.join(sessionsDir, `${process.pid + 1}.json`),
-    JSON.stringify(reg(SID_B, { status: 'waiting', waitingFor: 'permission prompt', name: 'Smoke B' })));
+  // Session B needs a live pid the test owns: a long-lived helper process, killed in `finally`.
+  const helper: ChildProcess = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], { stdio: 'ignore' });
+  const helperPid = helper.pid!;
+  writeFileSync(path.join(sessionsDir, `${helperPid}.json`),
+    JSON.stringify({ ...reg(SID_B, { status: 'waiting', waitingFor: 'permission prompt', name: 'Smoke B' }), pid: helperPid }));
   writeFileSync(path.join(sessionsDir, `${process.pid}.0123abcd.key`), SENTINEL);
 
   const env = { ...process.env, CROWSNEST_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: claudeHome, TMP: fakeTmp, TEMP: fakeTmp };
@@ -140,16 +150,28 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
     }
 
     // Live stream: appending a transcript line produces a `records` event carrying that line within 5 s.
+    // Only a complete `records` frame whose payload carries the appended line counts (unrelated records, such as git
+    // enrichment or registry updates, must not satisfy it).
     let appended: Promise<void> = Promise.resolve();
+    let sse = '';
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => { req.destroy(); reject(new Error('no records event within 5 s')); }, 5000);
+      const timer = setTimeout(() => { req.destroy(); reject(new Error('no records frame with the appended line within 5 s')); }, 5000);
       const req = httpGet({ host: '127.0.0.1', port, path: '/api/stream', headers: { Host: `127.0.0.1:${port}` } }, (res) => {
         let buf = '';
         res.setEncoding('utf8');
         res.on('data', (c: string) => {
           buf += c;
-          bodies.push(c);
-          if (/event: records\n/.test(buf)) { clearTimeout(timer); req.destroy(); resolve(); }
+          sse += c;
+          const frames = buf.split('\n\n');
+          buf = frames.pop()!; // keep the incomplete tail
+          for (const fr of frames) {
+            if (!/^event: records$/m.test(fr)) continue;
+            const data = fr.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('\n');
+            let json: unknown;
+            try { json = JSON.parse(data); } catch { continue; }
+            const text = JSON.stringify(json);
+            if (text.includes('Live line.') || text.includes('msg_3')) { clearTimeout(timer); req.destroy(); resolve(); return; }
+          }
         });
         res.on('error', () => {});
       });
@@ -157,6 +179,7 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
       appended = sleep(500).then(() => appendFileSync(transcript,
         assistant(3, Date.now(), { input_tokens: 1, output_tokens: 1 }, [{ type: 'text', text: 'Live line.' }])));
     });
+    bodies.push(sse); // whole stream joined, so a value split across chunks is still caught
 
     await appended;
 
@@ -187,7 +210,8 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
     assert.ok(existsSync(path.join(dataDir, 'crowsnest.db')));
   } finally {
     if (child && child.exitCode === null) child.kill();
+    helper.kill();
     await sleep(200);
-    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try { rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* must not mask the real failure */ }
   }
 });
