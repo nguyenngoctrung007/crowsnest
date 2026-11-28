@@ -83,3 +83,20 @@ export function burnRate(rows: Usage[], now: number, windowMs = 3_600_000): numb
   }
   return tokens / (windowMs / 3_600_000);
 }
+
+export interface DayBreakdown { day: string; totals: UsageTotals; series: { key: string; totals: UsageTotals }[] }
+
+// One entry per local day (zone `tz`, oldest first): day totals plus the day's rows split by workspace or model.
+export function dayBreakdown(rows: Row[], split: 'workspace' | 'model', table: Record<string, Price>, tz?: string): DayBreakdown[] {
+  const dayOf = dayKeyer(tz);
+  const buckets = new Map<string, Row[]>();
+  for (const r of rows) {
+    const k = dayOf(r.timestamp);
+    const bucket = buckets.get(k);
+    if (bucket) bucket.push(r);
+    else buckets.set(k, [r]);
+  }
+  return [...buckets]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([day, rs]) => ({ day, totals: totals(rs, table), series: groupBy(rs, split, table, tz) }));
+}

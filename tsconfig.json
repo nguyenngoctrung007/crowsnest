@@ -10,7 +10,9 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact"
   },
-  "include": ["src", "test", "web/src"]
+  "include": ["src", "test", "web/src", "web/vite.config.ts"]
 }
