@@ -1,0 +1,56 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { baseName, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+
+test('formatTokens', () => {
+  const table: [number, string][] = [
+    [0, '0'], [999, '999'], [1000, '1k'], [1234, '1.2k'], [45_000, '45k'], [999_949, '999.9k'],
+    [999_950, '1M'], [1_000_000, '1M'], [1_200_000, '1.2M'], [12_345_678, '12.3M'], [2_500_000_000, '2.5B'],
+  ];
+  for (const [n, want] of table) assert.equal(formatTokens(n), want, String(n));
+});
+
+test('formatCost', () => {
+  assert.equal(formatCost(null), '—');
+  assert.equal(formatCost(4.1), '~$4.10');
+  assert.equal(formatCost(0), '~$0.00');
+  assert.equal(formatCost(12.345), '~$12.35');
+});
+
+test('relativeTime (Vietnamese)', () => {
+  const now = 1_000_000_000_000;
+  const table: [number, string][] = [
+    [now, 'vừa xong'], [now - 30_000, 'vừa xong'], [now + 5000, 'vừa xong'],
+    [now - 60_000, '1 phút'], [now - 120_000, '2 phút'], [now - 59 * 60_000, '59 phút'],
+    [now - 3_600_000, '1 giờ'], [now - 5 * 3_600_000, '5 giờ'], [now - 26 * 3_600_000, '1 ngày'], [now - 3 * 86_400_000, '3 ngày'],
+  ];
+  for (const [ts, want] of table) assert.equal(relativeTime(ts, now), want, String(now - ts));
+});
+
+test('modelLabel shortens model ids', () => {
+  const table: [string | null, string][] = [
+    [null, ''], ['', ''],
+    ['claude-sonnet-5-5', 'sonnet 5.5'], ['claude-opus-4', 'opus 4'], ['claude-opus-4-1-20250805', 'opus 4.1'],
+    ['claude-3-5-sonnet-20241022', 'sonnet 3.5'], ['claude-haiku-4-5', 'haiku 4.5'], ['claude-opus-4-5[1m]', 'opus 4.5'],
+    ['claude-fable', 'fable'], ['gpt-4o', 'gpt-4o'], ['<synthetic>', '<synthetic>'],
+  ];
+  for (const [id, want] of table) assert.equal(modelLabel(id), want, String(id));
+});
+
+test('baseName handles both separators and trailing slashes', () => {
+  const table: [string | null, string][] = [
+    [null, ''], ['', ''], ['C:\\Dự án\\my app', 'my app'], ['/home/me/proj/', 'proj'], ['c:\\', 'c:'], ['solo', 'solo'],
+  ];
+  for (const [p, want] of table) assert.equal(baseName(p), want, String(p));
+});
+
+test('relativeAgo appends "trước" except for "vừa xong"', () => {
+  const now = 1_000_000_000_000;
+  assert.equal(relativeAgo(now - 10_000, now), 'vừa xong');
+  assert.equal(relativeAgo(now - 120_000, now), '2 phút trước');
+});
+
+test('formatDuration', () => {
+  const table: [number, string][] = [[0, '0 ms'], [450, '450 ms'], [1500, '1.5 s'], [59_000, '59 s'], [61_000, '1 phút 1 s'], [3_600_000, '1 giờ 0 phút']];
+  for (const [ms, want] of table) assert.equal(formatDuration(ms), want, String(ms));
+});
