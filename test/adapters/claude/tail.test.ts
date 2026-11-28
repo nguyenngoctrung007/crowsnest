@@ -120,3 +120,43 @@ test('drops over-long line and keeps bounded memory', async () => {
     assert.deepEqual(texts, ['ok2']);
   });
 });
+
+test('skip state carries across calls that end mid-long-line after returning lines', async () => {
+  await withTmp(async (f) => {
+    const nl = String.fromCharCode(10);
+    await fs.writeFile(f, 'a' + nl + 'b' + nl + 'x'.repeat(50) + nl + 'ok' + nl);
+    const r1 = await readNewLines(f, init, 10, 5);
+    assert.deepEqual(r1.lines.map((l) => l.text), ['a', 'b']);
+    assert.equal(r1.state.skip, true, 'call ended inside the over-long line');
+    assert.equal(r1.more, true);
+    const texts: string[] = [];
+    let st = r1.state;
+    for (let i = 0; i < 20; i++) {
+      const rr = await readNewLines(f, st, 10, 5);
+      texts.push(...rr.lines.map((l) => l.text));
+      st = rr.state;
+      if (!rr.more) break;
+    }
+    assert.deepEqual(texts, ['ok']);
+  });
+});
+
+test('skipping an over-long line honors the maxBytes budget', async () => {
+  await withTmp(async (f) => {
+    const nl = String.fromCharCode(10);
+    await fs.writeFile(f, 'z'.repeat(100) + nl + 'ok' + nl);
+    const r = await readNewLines(f, init, 20, 10);
+    assert.deepEqual(r.lines, []);
+    assert.equal(r.more, true);
+    assert.deepEqual([r.state.skip, r.state.offset], [true, 20]);
+    const texts: string[] = [];
+    let st = r.state;
+    for (let i = 0; i < 20; i++) {
+      const rr = await readNewLines(f, st, 20, 10);
+      texts.push(...rr.lines.map((l) => l.text));
+      st = rr.state;
+      if (!rr.more) break;
+    }
+    assert.deepEqual(texts, ['ok']);
+  });
+});
