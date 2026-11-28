@@ -101,3 +101,14 @@ test('ingestHook swallows adapter exceptions', () => {
   const c = createCollector({ adapters: { k: a }, git: fakeGit().g });
   assert.doesNotThrow(() => c.ingestHook('k', {}));
 });
+
+test('legacy "claude:" refs (stored before the adapter key became claude-code) still route to claude-code', async () => {
+  const { a, calls, hooks } = fakeAdapter([]);
+  const c = createCollector({ adapters: { 'claude-code': a }, git: fakeGit().g });
+  assert.deepEqual(await c.readJobOutput('claude:raw/out', 10), { text: 'o', truncated: false });
+  assert.equal(await c.readEventDetail('claude:f.jsonl#3'), 'd');
+  assert.deepEqual(calls, ['out:raw/out', 'det:f.jsonl#3']);
+  // the alias is only for refs; hooks for an unregistered kind are still dropped
+  c.ingestHook('claude', { y: 1 });
+  assert.deepEqual(hooks, []);
+});

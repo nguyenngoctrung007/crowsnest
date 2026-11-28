@@ -3,10 +3,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { get as httpGet } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCodeAdapter, type CursorStore } from '../adapters/claude/adapter.ts';
+import type { CursorStore } from '../adapters/claude/adapter.ts';
 import { claudePaths } from '../adapters/claude/paths.ts';
-import { createCollector } from '../collector/collector.ts';
-import { GitProbe } from '../collector/git-probe.ts';
 import { dataDir } from '../core/paths.ts';
 import { HOOK_EVENTS, installHooks, isOurs, uninstallHooks } from '../hooks/install.ts';
 import { startServer, type RunningServer } from '../server/http.ts';
@@ -14,6 +12,7 @@ import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
 import type { Collector, CollectorRecord } from '../core/ports.ts';
+import { buildCollector } from './wire.ts';
 import { autostartDisable, autostartEnable, autostartStatus, type AutostartResult } from './autostart.ts';
 
 export interface CliArgs {
@@ -129,12 +128,11 @@ async function runStart(args: CliArgs): Promise<number> {
     setMany: (entries) => store.setCursors(entries),
     list: (prefix) => store.listCursors(prefix),
   };
-  const adapter = new ClaudeCodeAdapter({
+  const collector = buildCollector({
     paths: claudePaths(),
     cursors,
     onError: (err) => console.error(`[crowsnest] cảnh báo collector: ${errTag(err)}`),
   });
-  const collector = createCollector({ adapters: { claude: adapter }, git: new GitProbe() });
 
   const webRootDir = path.join(packageRoot, 'dist', 'web');
   const webRoot = existsSync(webRootDir) ? webRootDir : null;

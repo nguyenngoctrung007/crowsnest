@@ -9,7 +9,7 @@ flowchart LR
     P["~/.claude/projects/*.jsonl (transcripts)"]
     T["Temp/claude/.../tasks (job output)"]
   end
-  H["Claude Code hooks"] -->|"POST /api/hooks/claude + token"| API
+  H["Claude Code hooks"] -->|"POST /api/hooks/claude-code + token"| API
   subgraph Collector
     A["ClaudeCodeAdapter"]
     G["GitProbe"]
@@ -126,7 +126,7 @@ Static files for the UI are served from `dist/web` by `static.ts`.
 2. Implement `CollectorQueries` (`readJobOutput`, `readEventDetail`) for the refs you produce, and `ingestHook` if your agent has hooks (it may ignore them).
 3. Keep it read-only, redact text with `core/redact.ts`, and store only snippets in records.
 4. Persist resume offsets through the cursor store, as the Claude adapter does.
-5. Register it in the `adapters` map passed to `createCollector` in the CLI entry (`src/cli/main.ts`). The hook route already accepts `/api/hooks/<agentKind>` for any kind matching `[a-z0-9][a-z0-9-]*`.
+5. Register it in the `adapters` map passed to `createCollector` in `buildCollector` (`src/cli/wire.ts`), keyed by its `Session.agentKind` (the Claude Code adapter is `'claude-code'`): that key is what the hook route passes to `ingestHook` and what prefixes its refs. The hook route already accepts `/api/hooks/<agentKind>` for any kind matching `[a-z0-9][a-z0-9-]*`.
 
 The server, store, API and UI need no change for the data to appear, as long as it fits the model.
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { get as httpGet, createServer } from 'node:http';
+import { get as httpGet, request as httpRequest, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -38,6 +38,16 @@ function get(port: number, p: string): Promise<{ status: number; body: string }>
       res.on('data', (c: string) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
     }).on('error', reject);
+  });
+}
+
+function postJson(port: number, p: string, body: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path: p, method: 'POST', headers: {
+      Host: `127.0.0.1:${port}`, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)), ...headers,
+    } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)); });
+    req.on('error', reject);
+    req.end(body);
   });
 }
 
@@ -182,6 +192,19 @@ test('smoke: fixtures to API', { skip: built ? false : 'dist/ is missing: run `n
     bodies.push(sse); // whole stream joined, so a value split across chunks is still caught
 
     await appended;
+
+    // Hooks reach the adapter: a permission Notification posted to the hook route (as the installed hook client does)
+    // turns session A into hook-sourced waiting_for_user within 3 s.
+    const hookPayload = { ...JSON.parse(readFileSync(path.join(root, 'test', 'fixtures', 'hooks', 'notification-permission.json'), 'utf8')),
+      session_id: SID_A };
+    const token = readFileSync(path.join(dataDir, 'hook-token'), 'utf8').trim();
+    assert.equal(await postJson(port, '/api/hooks/claude-code', JSON.stringify(hookPayload), { 'X-Crowsnest-Token': token }), 204);
+    await waitFor('hook-sourced waiting_for_user on session A', 3000, async () => {
+      const r = await api('/api/overview');
+      const a = (JSON.parse(r.body) as { sessions: { id: string; status: string; statusSource: string }[] }).sessions
+        .find((s) => s.id === SID_A);
+      return a?.status === 'waiting_for_user' && a.statusSource === 'hook' ? true : undefined;
+    });
 
     // Nothing private leaks: no fixture paths and no .key content in any response.
     const uniq = path.basename(base);
