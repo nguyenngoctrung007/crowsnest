@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { nextStatus, type StatusState, type StatusInput } from '../../../src/adapters/claude/status.ts';
+
+const fx = (n: string) => JSON.parse(readFileSync(new URL(`../../fixtures/hooks/${n}.json`, import.meta.url), 'utf8'));
+const hook = (n: string, at = 1000): StatusInput => {
+  const p = fx(n);
+  return { source: 'hook', event: p.hook_event_name, notificationType: p.notification_type, message: p.message, toolName: p.tool_name, at };
+};
+const base = (o: Partial<StatusState> = {}): StatusState => ({ status: 'idle', source: 'inferred', waitingReason: null, lastHookAt: null, ...o });
+const MIN = 60_000;
+
+test('permission notification -> waiting', () => {
+  const s = nextStatus(base(), hook('notification-permission'));
+  assert.equal(s.status, 'waiting_for_user');
+  assert.match(s.waitingReason!, /permission/);
+  assert.equal(s.source, 'hook');
+  assert.equal(s.lastHookAt, 1000);
+});
+test('elicitation notification -> waiting', () => {
+  assert.equal(nextStatus(base(), hook('notification-elicitation')).status, 'waiting_for_user');
+});
+test('idle notification stays idle', () => {
+  assert.equal(nextStatus(base(), hook('notification-idle')).status, 'idle');
+  const s = nextStatus(base({ status: 'waiting_for_user', waitingReason: 'x' }), hook('notification-idle'));
+  assert.equal(s.status, 'idle');
+  assert.equal(s.waitingReason, null);
+});
+test('other notification types do not change state', () => {
+  const p = base({ status: 'working' });
+  assert.equal(nextStatus(p, hook('notification-auth')), p);
+});
+test('message fallback only when notification_type absent', () => {
+  const at = 5;
+  assert.equal(nextStatus(base(), { source: 'hook', event: 'Notification', message: 'needs permission', at }).status, 'waiting_for_user');
+  assert.equal(nextStatus(base({ status: 'working' }), { source: 'hook', event: 'Notification', message: 'Claude is waiting for your input', at }).status, 'idle');
+  const p = base({ status: 'working' });
+  assert.equal(nextStatus(p, { source: 'hook', event: 'Notification', notificationType: 'auth_success', message: 'permission', at }), p);
+});
+test('AskUserQuestion -> waiting', () => {
+  const s = nextStatus(base({ status: 'working' }), hook('pretooluse-ask'));
+  assert.equal(s.status, 'waiting_for_user');
+  assert.equal(s.waitingReason, 'question');
+});
+test('PreToolUse -> working', () => {
+  assert.equal(nextStatus(base(), hook('pretooluse-bash')).status, 'working');
+});
+test('Stop -> idle, SessionEnd -> ended, SessionStart -> idle', () => {
+  const w = base({ status: 'working' });
+  assert.equal(nextStatus(w, hook('stop')).status, 'idle');
+  assert.equal(nextStatus(w, { source: 'hook', event: 'SessionEnd', at: 1 }).status, 'ended');
+  assert.equal(nextStatus(w, { source: 'hook', event: 'SessionStart', at: 1 }).status, 'idle');
+  assert.equal(nextStatus(w, { source: 'hook', event: 'UserPromptSubmit', at: 1 }).status, 'working');
+});
+test('hook wins over registry within 5 min, loses after', () => {
+  const h = nextStatus(base(), hook('stop', 1000));
+  const within = nextStatus(h, { source: 'registry', status: 'busy', alive: true, at: 1000 + 4 * MIN });
+  assert.equal(within.status, 'idle');
+  const after = nextStatus(h, { source: 'registry', status: 'busy', alive: true, at: 1000 + 5 * MIN });
+  assert.equal(after.status, 'working');
+  assert.equal(after.source, 'inferred');
+});
+test('registry dead pid beats hook', () => {
+  const h = nextStatus(base(), hook('pretooluse-bash', 1000));
+  assert.equal(nextStatus(h, { source: 'registry', status: 'busy', alive: false, at: 1001 }).status, 'ended');
+});
+test('registry unknown status keeps previous', () => {
+  const p = base({ status: 'working' });
+  assert.equal(nextStatus(p, { source: 'registry', status: 'waiting', alive: true, at: 1 }), p);
+  assert.equal(nextStatus(p, { source: 'registry', status: null, alive: true, at: 1 }), p);
+});
+test('registry idle sets idle (inferred)', () => {
+  const s = nextStatus(base({ status: 'working' }), { source: 'registry', status: 'idle', alive: true, at: 1 });
+  assert.deepEqual([s.status, s.source], ['idle', 'inferred']);
+});
+test('transcript inference marks inferred', () => {
+  const p = base({ status: 'working' });
+  const s = nextStatus(p, { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 1000, at: 9001 });
+  assert.equal(s.status, 'waiting_for_user');
+  assert.equal(s.source, 'inferred');
+  assert.equal(s.waitingReason, 'possibly awaiting permission');
+  assert.equal(nextStatus(p, { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 1000, at: 9000 }), p);
+  assert.equal(nextStatus(p, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1000, at: 99999 }), p);
+  const hooked = base({ status: 'working', source: 'hook', lastHookAt: 9000 });
+  assert.equal(nextStatus(hooked, { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 1000, at: 20000 }), hooked);
+});
