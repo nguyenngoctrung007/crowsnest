@@ -4,8 +4,11 @@ import { snippet } from '../../core/redact.ts';
 export type StatusInput =
   | { source: 'hook'; event: string; notificationType?: string; message?: string; toolName?: string; at: number }
   | { source: 'registry'; status: string | null; alive: boolean; at: number }
-  | { source: 'transcript'; pendingToolUseIds: number; lastActivityAt: number; at: number };
-export interface StatusState { status: SessionStatus; source: 'hook' | 'inferred'; waitingReason: string | null; lastHookAt: number | null }
+  // activityAt: timestamp of the newest user/assistant line just read (R16a: activity after waiting began clears it).
+  | { source: 'transcript'; pendingToolUseIds: number; lastActivityAt: number; at: number; activityAt?: number };
+// waitingSince: input `at` of the transition into waiting_for_user; present only while waiting (and known).
+export interface StatusState { status: SessionStatus; source: 'hook' | 'inferred'; waitingReason: string | null; lastHookAt: number | null;
+  waitingSince?: number }
 
 const HOOK_WINS_MS = 5 * 60 * 1000;
 const PERMISSION_STALL_MS = 8000;
@@ -38,6 +41,18 @@ function hookStatus(i: Extract<StatusInput, { source: 'hook' }>): { status: Sess
 }
 
 export function nextStatus(prev: StatusState, input: StatusInput): StatusState {
+  const next = transition(prev, input);
+  if (next === prev) return prev;
+  if (next.status !== 'waiting_for_user') {
+    if ('waitingSince' in next) { const { waitingSince: _, ...rest } = next; return rest; }
+    return next;
+  }
+  const since = prev.status === 'waiting_for_user' ? prev.waitingSince : input.at;
+  if (since === undefined) { const { waitingSince: _, ...rest } = next; return rest; }
+  return { ...next, waitingSince: since };
+}
+
+function transition(prev: StatusState, input: StatusInput): StatusState {
   const hookRecent = (at: number) => prev.lastHookAt !== null && at - prev.lastHookAt < HOOK_WINS_MS;
   switch (input.source) {
     case 'hook': {
@@ -58,7 +73,12 @@ export function nextStatus(prev: StatusState, input: StatusInput): StatusState {
       return prev;
     }
     case 'transcript': {
-      if (prev.status === 'ended' || hookRecent(input.at)) return prev;
+      if (prev.status === 'ended') return prev;
+      if (prev.status === 'waiting_for_user' && input.activityAt !== undefined && prev.waitingSince !== undefined
+        && input.activityAt > prev.waitingSince) {
+        return { ...prev, status: 'working', source: 'inferred', waitingReason: null };
+      }
+      if (hookRecent(input.at)) return prev;
       if (prev.status === 'waiting_for_user' && input.pendingToolUseIds === 0) {
         return { ...prev, status: 'working', source: 'inferred', waitingReason: null };
       }

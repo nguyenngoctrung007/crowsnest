@@ -117,3 +117,28 @@ test('waiting clears via registry idle, dead pid, transcript pending 0, or hooks
   assert.equal(nextStatus(iw, hook('pretooluse-bash')).status, 'working');
   assert.equal(nextStatus(iw, hook('stop')).status, 'idle');
 });
+
+test('entering waiting records waitingSince; leaving clears it', () => {
+  const w = nextStatus(base({ status: 'working' }), hook('notification-permission', 5000));
+  assert.equal(w.waitingSince, 5000);
+  const still = nextStatus(w, hook('notification-elicitation', 6000));
+  assert.equal(still.waitingSince, 5000);
+  const inferred = nextStatus(base({ status: 'working' }), { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 1000, at: 9001 });
+  assert.equal(inferred.waitingSince, 9001);
+  assert.equal('waitingSince' in nextStatus(w, hook('stop', 7000)), false);
+});
+test('R16a: new activity after waiting started clears waiting, even when a hook is recent', () => {
+  const w = nextStatus(base({ status: 'working' }), hook('notification-permission', 5000));
+  const t = (activityAt?: number): StatusInput => ({ source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 4000, at: 6000, activityAt });
+  assert.equal(nextStatus(w, t(4999)), w);
+  assert.equal(nextStatus(w, t(5000)), w);
+  assert.equal(nextStatus(w, t()), w);
+  const cleared = nextStatus(w, t(5001));
+  assert.deepEqual([cleared.status, cleared.source, cleared.waitingReason], ['working', 'inferred', null]);
+  assert.equal('waitingSince' in cleared, false);
+  // waiting without a known start (e.g. restored state) is not cleared by activity alone
+  const unknownStart = base({ status: 'waiting_for_user', waitingReason: 'x', lastHookAt: 5000 });
+  assert.equal(nextStatus(unknownStart, t(99999)), unknownStart);
+  const ended = base({ status: 'ended' });
+  assert.equal(nextStatus(ended, t(99999)), ended);
+});
