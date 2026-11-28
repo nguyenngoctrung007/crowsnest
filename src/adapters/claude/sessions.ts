@@ -14,8 +14,9 @@ export async function readRegistry(sessionsDir: string): Promise<RegistryEntry[]
   let names: string[];
   try {
     names = await fs.readdir(sessionsDir);
-  } catch {
-    return [];
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw e;
   }
   const out: RegistryEntry[] = [];
   for (const name of names.filter((n) => /^\d+\.json$/.test(n))) {

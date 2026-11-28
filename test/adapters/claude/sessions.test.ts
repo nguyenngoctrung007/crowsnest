@@ -80,3 +80,12 @@ test('claudePaths', () => {
   assert.equal(claudePaths({ CLAUDE_CONFIG_DIR: '/cfg' }, '/home/u', '/tmp').sessionsDir, path.join('/cfg', 'sessions'));
   assert.ok(claudePaths({}).home.endsWith('.claude'));
 });
+
+test('readRegistry returns [] only for ENOENT, rethrows other errors', async () => {
+  const dir = tmpName();
+  try {
+    const file = path.join(dir, 'afile');
+    writeFileSync(file, 'x');
+    await assert.rejects(readRegistry(file), (e: NodeJS.ErrnoException) => e.code === 'ENOTDIR');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

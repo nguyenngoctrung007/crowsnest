@@ -85,3 +85,35 @@ test('transcript inference marks inferred', () => {
   const hooked = base({ status: 'working', source: 'hook', lastHookAt: 9000 });
   assert.equal(nextStatus(hooked, { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 1000, at: 20000 }), hooked);
 });
+
+test('ended is terminal for registry and transcript inputs', () => {
+  const ended = nextStatus(base({ status: 'working' }), { source: 'hook', event: 'SessionEnd', at: 1000 });
+  assert.equal(ended.status, 'ended');
+  assert.equal(nextStatus(ended, { source: 'registry', status: 'busy', alive: true, at: 1000 + 10 * MIN }), ended);
+  assert.equal(nextStatus(ended, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 0, at: 1000 + 10 * MIN }), ended);
+  const dead = nextStatus(base({ status: 'working' }), { source: 'registry', status: 'busy', alive: false, at: 1 });
+  assert.equal(dead.status, 'ended');
+  assert.equal(nextStatus(dead, { source: 'registry', status: 'busy', alive: true, at: 2 }), dead);
+});
+test('only SessionStart/UserPromptSubmit hooks revive ended', () => {
+  const ended = base({ status: 'ended', lastHookAt: 1000 });
+  assert.equal(nextStatus(ended, { source: 'hook', event: 'SessionStart', at: 2000 }).status, 'idle');
+  assert.equal(nextStatus(ended, { source: 'hook', event: 'UserPromptSubmit', at: 2000 }).status, 'working');
+  assert.equal(nextStatus(ended, { source: 'hook', event: 'PostToolUse', at: 2000 }), ended);
+});
+test('registry busy does not override waiting (no flapping)', () => {
+  const hw = nextStatus(base(), hook('notification-permission', 1000));
+  assert.equal(nextStatus(hw, { source: 'registry', status: 'busy', alive: true, at: 1000 + 6 * MIN }), hw);
+  const iw = base({ status: 'waiting_for_user', waitingReason: 'possibly awaiting permission' });
+  assert.equal(nextStatus(iw, { source: 'registry', status: 'busy', alive: true, at: 5 }), iw);
+});
+test('waiting clears via registry idle, dead pid, transcript pending 0, or hooks', () => {
+  const iw = base({ status: 'waiting_for_user', waitingReason: 'x' });
+  const idle = nextStatus(iw, { source: 'registry', status: 'idle', alive: true, at: 5 });
+  assert.deepEqual([idle.status, idle.waitingReason], ['idle', null]);
+  assert.equal(nextStatus(iw, { source: 'registry', status: 'busy', alive: false, at: 5 }).status, 'ended');
+  const t = nextStatus(iw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 2 });
+  assert.deepEqual([t.status, t.source, t.waitingReason], ['working', 'inferred', null]);
+  assert.equal(nextStatus(iw, hook('pretooluse-bash')).status, 'working');
+  assert.equal(nextStatus(iw, hook('stop')).status, 'idle');
+});
