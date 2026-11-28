@@ -7,14 +7,22 @@ export interface ParseContext {
   jobId: string | null;
   sourceRef: string; // file path, collector-private
   // Caller-owned state (one per session/file) used to pair tool_use -> tool_result across lines.
+  // Callers own both maps and must prune them (e.g. drop entries older than 24 h) so they cannot grow unbounded.
   toolStarts?: Map<string, number>; // tool_use_id -> tool_use timestamp (ms)
   backgroundCommands?: Map<string, string>; // tool_use_id -> command description, for run_in_background Bash
 }
+/**
+ * Per-line result. sessionPatch.startedAt/lastActivityAt are this line's timestamp: consumers must apply
+ * min-wins for startedAt and max-wins for lastActivityAt. A line with only thinking blocks yields usage but no
+ * event (intended: nothing displayable).
+ */
 export interface ParsedLine {
   records: CollectorRecord[];
   sessionPatch: Partial<Pick<Session, 'cwd' | 'model' | 'entrypoint' | 'agentVersion' | 'lastActivityAt' | 'startedAt'>>;
   pendingToolUseIds: { add: string[]; remove: string[] };
 }
+
+const MAX_INPUT_JSON = 64 * 1024;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -99,12 +107,12 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
         event(i, 'assistant_message', null, null, b.text);
       } else if (b.type === 'tool_use') {
         const id = str(b.id);
-        const name = str(b.name) ?? 'unknown';
+        const name = (str(b.name) ?? 'unknown').slice(0, 200);
         const input = isObj(b.input) ? b.input : {};
-        event(i, 'tool_call', name, null, JSON.stringify(input));
+        event(i, 'tool_call', name, null, JSON.stringify(input).slice(0, MAX_INPUT_JSON));
         if (!id) return;
         out.pendingToolUseIds.add.push(id);
-        ctx.toolStarts?.set(id, now);
+        if (ts !== null) ctx.toolStarts?.set(id, ts);
         if (name === 'Bash' && input.run_in_background === true) {
           ctx.backgroundCommands?.set(id, snippet(str(input.command)) ?? '');
         } else if (name === 'Agent' || name === 'Task') {
@@ -140,7 +148,7 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
             if (taskId) {
               out.records.push({ kind: 'job', value: {
                 id: taskId, sessionId: ctx.sessionId, kind: 'background_command', description: bgCommand || null,
-                status: 'running', exitCode: null, startedAt: start ?? ts, endedAt: null,
+                status: 'running', exitCode: null, startedAt: start ?? null, endedAt: null,
                 outputRef: text?.match(BG_OUT)?.[1] ?? null,
               } satisfies Job });
             }

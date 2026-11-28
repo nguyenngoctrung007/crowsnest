@@ -131,3 +131,69 @@ test('jobId from context is stamped on usage and events', () => {
   assert.equal(usages(p)[0]!.jobId, 'job-9');
   assert.ok(events(p).every((e) => e.jobId === 'job-9'));
 });
+
+const asst = (content: unknown[], extra: Record<string, unknown> = {}, ts: string | null = '2026-01-01T10:00:00.000Z'): string =>
+  JSON.stringify({ type: 'assistant', ...(ts ? { timestamp: ts } : {}),
+    message: { id: 'm', model: 'x', content, usage: { input_tokens: 1, output_tokens: 1 }, ...extra } });
+const userResult = (id: string, ts: string | null): string =>
+  JSON.stringify({ type: 'user', ...(ts ? { timestamp: ts } : {}),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+
+test('missing timestamp on tool_use records no start, so duration is null', () => {
+  const ctx = mkCtx();
+  parseTranscriptLine(asst([{ type: 'tool_use', id: 't1', name: 'Read', input: {} }], {}, null), 0, ctx);
+  assert.equal(ctx.toolStarts!.size, 0);
+  const p = parseTranscriptLine(userResult('t1', '2026-01-01T10:00:05.000Z'), 1, ctx);
+  assert.equal(events(p)[0]!.durationMs, null);
+});
+
+test('missing timestamp on tool_result gives null duration', () => {
+  const ctx = mkCtx();
+  parseTranscriptLine(asst([{ type: 'tool_use', id: 't1', name: 'Read', input: {} }]), 0, ctx);
+  const p = parseTranscriptLine(userResult('t1', null), 1, ctx);
+  assert.equal(events(p)[0]!.durationMs, null);
+});
+
+test('background job startedAt is null when tool_use had no timestamp', () => {
+  const ctx = mkCtx();
+  parseTranscriptLine(asst([{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'x', run_in_background: true } }], {}, null), 0, ctx);
+  const line = JSON.stringify({ type: 'user', timestamp: '2026-01-01T10:00:05.000Z',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'Command running in background with ID: zz1. Output is being written to: C:/o/zz1.output.' }] } });
+  assert.equal(jobs(parseTranscriptLine(line, 1, ctx))[0]!.startedAt, null);
+});
+
+test('sessionPatch startedAt and lastActivityAt are the per-line timestamp', () => {
+  const p = parseTranscriptLine(asst([{ type: 'text', text: 'hi' }]), 0, mkCtx());
+  const ts = Date.parse('2026-01-01T10:00:00.000Z');
+  assert.equal(p!.sessionPatch.startedAt, ts);
+  assert.equal(p!.sessionPatch.lastActivityAt, ts);
+});
+
+test('tool_call snippet is redacted', () => {
+  const tok = 'ghp_' + 'x'.repeat(36);
+  const p = parseTranscriptLine(asst([{ type: 'tool_use', id: 't', name: 'Bash', input: { command: `echo ${tok}` } }]), 0, mkCtx());
+  const s = events(p)[0]!.snippet!;
+  assert.ok(!s.includes('ghp_'));
+  assert.ok(s.includes('[REDACTED]'));
+});
+
+test('huge tool input and tool name are bounded', () => {
+  const p = parseTranscriptLine(
+    asst([{ type: 'tool_use', id: 't', name: 'N'.repeat(500), input: { data: 'a '.repeat(200000) } }]), 0, mkCtx());
+  const e = events(p)[0]!;
+  assert.equal(e.toolName!.length, 200);
+  assert.ok(e.snippet!.length <= 200);
+});
+
+test('assistant line without message.id yields no usage', () => {
+  const line = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 1 } } });
+  const p = parseTranscriptLine(line, 0, mkCtx());
+  assert.equal(usages(p).length, 0);
+  assert.equal(events(p).length, 1);
+});
+
+test('thinking-only assistant line yields usage but no event (intended)', () => {
+  const p = parseTranscriptLine(asst([{ type: 'thinking', thinking: 'hmm' }]), 0, mkCtx());
+  assert.equal(usages(p).length, 1);
+  assert.equal(events(p).length, 0);
+});
