@@ -168,11 +168,9 @@ test('second start resumes from cursors and emits nothing new', async () => {
     const a2 = adapter(e);
     await a2.start(second);
     await a2.stop();
-    // sess-0001 ended > 30 days before NOW: its summary and tail cursor are GC-ed on start, so it is re-read.
-    assert.equal(second.of('usage').filter((u) => u.sessionId !== 'sess-0001').length, 0);
-    assert.equal(second.of('event').filter((u) => u.sessionId !== 'sess-0001').length, 0);
+    assert.equal(second.of('usage').length, 0);
+    assert.equal(second.of('event').length, 0);
     for (const r of second.all) {
-      if ((r.value as { sessionId?: string; id?: string }).sessionId === 'sess-0001' || (r.value as { id?: string }).id === 'sess-0001') continue;
       const prev = first.all.filter((p) => p.kind === r.kind && (p.value as { id: string }).id === (r.value as { id: string }).id).at(-1);
       assert.deepEqual(r.value, prev?.value, `${r.kind} re-emitted with a change`);
     }
@@ -405,8 +403,7 @@ test('a failing cursor write is retried; nothing is persisted half-way', async (
     const a2 = adapter(e);
     await a2.start(second);
     await a2.stop();
-    // sess-0001 ended > 30 days before NOW: its summary and tail cursor are GC-ed on start, so it is re-read.
-    assert.equal(second.of('usage').filter((u) => u.sessionId !== 'sess-0001').length, 0);
+    assert.equal(second.of('usage').length, 0);
   });
 });
 
@@ -514,32 +511,62 @@ test('an unmapped subagent file falls back to agent-<id> after one reconcile', a
   }, 100));
 });
 
-test('startup GC also drops tail cursors of transcripts of GC-ed sessions', async () => {
+test('old ended session whose transcript still exists is kept: second start emits nothing', async () => {
   await withEnv(async (e) => {
-    const old = NOW - 40 * 24 * 3600 * 1000;
-    const dir = path.join(e.paths.projectsDir, 'oldproj');
-    await fs.mkdir(path.join(dir, 'old-1', 'subagents'), { recursive: true });
-    const main = path.join(dir, 'old-1.jsonl');
-    const sub = path.join(dir, 'old-1', 'subagents', 'agent-aa.jsonl');
-    const keep = path.join(dir, 'keep-1.jsonl');
-    const line = (sid: string) => JSON.stringify({ type: 'user', timestamp: '2026-11-28T04:00:00.000Z', sessionId: sid,
-      message: { role: 'user', content: 'hi' } }) + String.fromCharCode(10);
-    await fs.writeFile(main, line('old-1'));
-    await fs.writeFile(sub, line('old-1'));
-    await fs.writeFile(keep, line('keep-1'));
+    const first = new Sink();
+    const a1 = adapter(e);
+    await a1.start(first);
+    await a1.stop();
+    assert.equal(first.session('sess-0001')!.status, 'ended');
+    assert.ok(e.cursors.get('claude:session:sess-0001'), 'older than 30 days, yet summary kept while the file exists');
+    const second = new Sink();
+    const a2 = adapter(e);
+    await a2.start(second);
+    await a2.stop();
+    assert.equal(second.of('usage').length, 0);
+    assert.equal(second.of('event').length, 0);
+    assert.ok(e.cursors.get('claude:session:sess-0001'));
+  });
+});
+
+test('startup GC removes summary and tail keys of an old session whose transcript was deleted', async () => {
+  await withEnv(async (e) => {
     await running(e, async () => {});
-    const c = e.cursors;
-    // mark the real cursors, then make old-1 an old ended session
-    for (const f of [main, sub, keep]) {
-      const cur = JSON.parse(c.get(`claude:tail:${f}`)!);
-      c.set(`claude:tail:${f}`, JSON.stringify({ ...cur, marker: 1 }));
-    }
-    c.set('claude:session:old-1', JSON.stringify({ id: 'old-1', st: { status: 'ended' }, tx: {}, openJobs: [], endedAt: old }));
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'sess-0001.jsonl');
+    assert.ok(e.cursors.get(`claude:tail:${file}`));
+    await fs.rm(file);
     await running(e, async () => {});
-    // a GC-ed tail is re-created by the re-read without the marker; a kept one is untouched
-    assert.ok(!(c.get(`claude:tail:${main}`) ?? '').includes('marker'));
-    assert.ok(!(c.get(`claude:tail:${sub}`) ?? '').includes('marker'));
-    assert.ok((c.get(`claude:tail:${keep}`) ?? '').includes('marker'));
+    assert.equal(e.cursors.get(`claude:tail:${file}`), null);
+    assert.equal(e.cursors.get('claude:session:sess-0001'), null);
+  });
+});
+
+test('a resumed session without a summary is rebuilt from a full re-read of its transcript', async () => {
+  await withEnv(async (e) => {
+    await running(e, async () => {});
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'sess-0001.jsonl');
+    assert.ok(e.cursors.get(`claude:tail:${file}`));
+    e.cursors.delete('claude:session:sess-0001');
+    e.alive.add(555);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
+      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    const s = new Sink();
+    const a = adapter(e);
+    await a.start(s);
+    await a.stop();
+    const got = s.session('sess-0001')!;
+    assert.equal(got.startedAt, Date.parse('2026-01-01T10:00:01.000Z'));
+    assert.equal(got.cwd, 'C:\demo\app');
+  });
+});
+
+test('settled sessions are evicted from the task/agent/meta maps', async () => {
+  await withEnv(async (e) => {
+    const a = adapter(e);
+    await a.start(new Sink());
+    try {
+      assert.equal(a._debugSizes().tasksOf('sess-0001'), 0);
+    } finally { await a.stop(); }
   });
 });
 
