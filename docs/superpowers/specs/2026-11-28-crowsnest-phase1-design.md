@@ -74,7 +74,7 @@ Người dùng chọn A. Kèm điều kiện: tách collector và server ngay t�
  ~/.claude ───────► │  Collector                                    Server                   │
  %TEMP%\claude ───► │  ├─ ClaudeCodeAdapter ──► Event (mô hình ──► ├─ Store (SQLite)        │
  Claude hooks ────► │  │   (watch file, nhận hook)    chung)        ├─ HTTP API              │
-   (HTTP POST)      │  └─ GitProbe (git status/worktree)            ├─ WebSocket (đẩy live)  │
+   (HTTP POST)      │  └─ GitProbe (git status/worktree)            ├─ SSE (đẩy live)        │
                     │                                               └─ Web UI (React)        │
                     └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -156,7 +156,7 @@ Mọi trường không bắt buộc đều có thể là `null` ("không rõ"). 
 - **Session detail:** thông tin session, timeline (lọc theo loại sự kiện, subagent lồng bên trong), danh sách job (xem output qua kênh hỏi đáp), usage theo thời gian. Bấm vào một sự kiện để xem chi tiết đầy đủ nếu file gốc còn.
 - **Workspaces:** cây Repo, Worktree, Session. Hiện branch, dirty, ahead/behind và cảnh báo trùng repo.
 - **Usage:** biểu đồ token theo ngày, chia theo repo hoặc model. Bảng top session.
-- Cập nhật live qua WebSocket, không cần reload.
+- Cập nhật live, không cần reload. Dùng **Server-Sent Events** thay cho WebSocket: phase 1 chỉ cần đẩy dữ liệu một chiều, và Node có sẵn SSE nên không phải thêm thư viện (giữ app không có dependency runtime). Phase 2 cần gửi lệnh thì dùng HTTP POST thông thường.
 
 ### 6.7 Chạy và cấu hình
 
