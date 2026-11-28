@@ -36,6 +36,23 @@ function importSpecifiers(source: string): string[] {
   return specs;
 }
 
+// Matches an import specifier that names the adapters folder, including bare
+// `../adapters` and `../adapters/index`, but not names like `adapters-utils`.
+const ADAPTER_SPEC = /(^|\/)adapters(\/|$)/;
+
+function isAdapterSpecifier(spec: string): boolean {
+  return ADAPTER_SPEC.test(spec);
+}
+
+test('adapter specifier matcher', () => {
+  for (const spec of ['../adapters', '../adapters/index', '../adapters/claude/x.ts', '../../src/adapters', './adapters/x']) {
+    assert.equal(isAdapterSpecifier(spec), true, spec);
+  }
+  for (const spec of ['adapters-utils', './myadapters/x', '../core/adapter', 'node:fs']) {
+    assert.equal(isAdapterSpecifier(spec), false, spec);
+  }
+});
+
 function isInside(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -59,16 +76,15 @@ test('server and web never import adapters', () => {
   const violations: string[] = [];
   for (const file of files) {
     for (const spec of importSpecifiers(readFileSync(file, 'utf8'))) {
-      if (/adapters\//.test(spec)) violations.push(`${path.relative(root, file)} imports "${spec}"`);
+      if (isAdapterSpecifier(spec)) violations.push(`${path.relative(root, file)} imports "${spec}"`);
     }
   }
   assert.deepEqual(violations, []);
 });
 
 test('no runtime dependencies', () => {
-  const pkgPath = path.join(root, 'package.json');
-  if (!existsSync(pkgPath)) return;
-  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> };
+  // readFileSync throws when package.json is missing, so the test fails rather than passing silently.
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
   assert.deepEqual(pkg.dependencies ?? {}, {});
 });
 
