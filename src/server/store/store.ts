@@ -190,6 +190,10 @@ export class Store {
       .map((r) => ({ ...toUsage(r), workspaceId: r.workspace_id as string | null }));
   }
 
+  usageForSession(sessionId: string): Usage[] {
+    return this.#all('SELECT * FROM usage WHERE session_id = ? ORDER BY timestamp, message_id', sessionId).map(toUsage);
+  }
+
   getCursor(key: string): string | null {
     const r = this.#get('SELECT value FROM cursors WHERE key = ?', key);
     return r ? (r.value as string) : null;

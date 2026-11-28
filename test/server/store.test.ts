@@ -178,3 +178,14 @@ test('listEvents pages across equal timestamps via beforeId and clamps limit', (
   assert.equal(s.listEvents('s1', { limit: -5 }).length, 1);
   s.close();
 });
+
+test('usageForSession returns that session rows ordered by time', () => {
+  const s = Store.open(':memory:');
+  s.apply([{ kind: 'usage', value: usage({ messageId: 'b', timestamp: 20 }) },
+    { kind: 'usage', value: usage({ messageId: 'a', timestamp: 10, jobId: 'j1' }) },
+    { kind: 'usage', value: usage({ messageId: 'c', sessionId: 's2' }) }]);
+  assert.deepEqual(s.usageForSession('s1').map((u) => u.messageId), ['a', 'b']);
+  assert.equal(s.usageForSession('s1')[0]!.jobId, 'j1');
+  assert.deepEqual(s.usageForSession('nope'), []);
+  s.close();
+});
