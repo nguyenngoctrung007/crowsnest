@@ -179,7 +179,7 @@ export class Store {
       .map(toJob);
   }
 
-  // Most frequent model per job among its usage rows; ties go to the model seen latest.
+  // Most frequent model per job among its usage rows; ties go to the model seen latest, then the alphabetically first.
   jobModels(jobIds: string[]): Map<string, string> {
     const out = new Map<string, string>();
     const ids = [...new Set(jobIds)];
@@ -187,7 +187,7 @@ export class Store {
       const chunk = ids.slice(i, i + 500);
       const rows = this.#all(`SELECT job_id, model, COUNT(*) AS n, MAX(timestamp) AS last FROM usage
         WHERE job_id IN (${marks(chunk.length)}) AND model IS NOT NULL GROUP BY job_id, model
-        ORDER BY job_id, n DESC, last DESC`, ...chunk);
+        ORDER BY job_id, n DESC, last DESC, model ASC`, ...chunk);
       for (const r of rows) if (!out.has(r.job_id as string)) out.set(r.job_id as string, r.model as string);
     }
     return out;
@@ -199,6 +199,7 @@ export class Store {
   }
 
   listEvents(sessionId: string, opts: { before?: number; beforeId?: string; limit: number; types?: TimelineEventType[] }): TimelineEvent[] {
+    if (opts.beforeId !== undefined && opts.before === undefined) throw new Error('listEvents: beforeId requires before');
     const where = ['session_id = ?']; const p: SQLInputValue[] = [sessionId];
     if (opts.before !== undefined && opts.beforeId !== undefined) {
       where.push('(timestamp < ? OR (timestamp = ? AND id < ?))'); p.push(opts.before, opts.before, opts.beforeId);

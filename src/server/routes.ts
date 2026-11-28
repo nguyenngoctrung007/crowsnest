@@ -85,7 +85,7 @@ function sessionEvents(c: ApiContext, id: string, q: URLSearchParams): ApiResult
   const limit = intParam(q, 'limit', 100, 1, 500)!;
   const before = intParam(q, 'before', undefined, 0, Number.MAX_SAFE_INTEGER);
   const beforeId = single(q, 'beforeId');
-  if (beforeId !== undefined && (before === undefined || beforeId.length === 0 || beforeId.length > 512)) badRequest();
+  if (beforeId !== undefined && (before === undefined || beforeId.length === 0 || beforeId.length > 512)) badRequest(); // beforeId needs before
   const typesRaw = single(q, 'types');
   let types: TimelineEventType[] | undefined;
   if (typesRaw !== undefined) {
@@ -133,13 +133,13 @@ function usage(c: ApiContext, q: URLSearchParams): ApiResult {
   const now = Date.now();
   const to = intParam(q, 'to', now, 0, Number.MAX_SAFE_INTEGER)!;
   const from = intParam(q, 'from', Math.max(0, to - 30 * DAY), 0, Number.MAX_SAFE_INTEGER)!;
-  if (from > to) badRequest();
+  if (from > to || to - from > 400 * DAY) badRequest();
   const g = single(q, 'groupBy') ?? 'day';
   if (!(GROUPS as readonly string[]).includes(g)) badRequest();
   const split = single(q, 'split');
   if (split !== undefined && (g !== 'day' || (split !== 'workspace' && split !== 'model'))) badRequest();
   const rows = c.store.usageRows({ from, to });
-  if (split !== undefined) return ok({ days: dayBreakdown(rows, split as 'workspace' | 'model', c.pricing, c.tz) });
+  if (split !== undefined) return ok({ days: dayBreakdown(rows, split as 'workspace' | 'model', c.pricing, c.tz, { from, to }) });
   return ok({ from, to, groupBy: g, groups: groupBy(rows, g as Group, c.pricing, c.tz), totals: totals(rows, c.pricing) });
 }
 

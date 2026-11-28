@@ -340,7 +340,7 @@ test('events paging limit capped at 500', async () => {
     assert.equal(second.nextCursor, null);
     assert.equal(json(await send(c.port, '/api/sessions/s1/events')).events.length, 100); // default
     assert.equal(json(await send(c.port, '/api/sessions/s1/events?types=tool_result')).events.length, 0);
-    for (const q of ['limit=abc', 'limit=-5', 'limit=1.5', 'before=x', 'beforeId=e1', 'types=tool_call,evil', 'limit=1&limit=2x']) {
+    for (const q of ['limit=abc', 'limit=-5', 'limit=1.5', 'before=x', 'beforeId=e1', 'beforeId=e1&limit=5', 'types=tool_call,evil', 'limit=1&limit=2x']) {
       assert.equal((await send(c.port, `/api/sessions/s1/events?${q}`)).status, 400, q);
     }
     assert.equal((await send(c.port, '/api/sessions/nope/events')).status, 404);
@@ -379,18 +379,28 @@ test('overview, workspaces and usage endpoints', async () => {
     assert.deepEqual(w.sessionsByWorkspace[workspace().id].map((s: Session) => s.id).sort(), ['old', 'recent', 's1', 's2']);
     assert.equal(w.conflicts.length, 1);
 
-    const u = json(await send(c.port, `/api/usage?from=0&to=${now + 1000}&groupBy=model`));
+    const u = json(await send(c.port, `/api/usage?from=${now - 30 * 86_400_000}&to=${now + 1000}&groupBy=model`));
     assert.equal(u.groups[0].key, 'claude-opus-4');
     assert.equal(u.totals.headline, 60);
     assert.equal(json(await send(c.port, '/api/usage')).groupBy, 'day');
-    const d = json(await send(c.port, `/api/usage?from=0&to=${now + 1000}&groupBy=day&split=model`));
-    assert.equal(d.days.length, 1);
-    assert.equal(d.days[0].totals.headline, 60);
-    assert.equal(d.days[0].series[0].key, 'claude-opus-4');
-    assert.equal(json(await send(c.port, `/api/usage?from=0&to=${now + 1000}&groupBy=day&split=workspace`)).days[0].series[0].key, workspace().id);
+    const d = json(await send(c.port, `/api/usage?from=${now - 30 * 86_400_000}&to=${now + 1000}&groupBy=day&split=model`));
+    // continuous axis: empty days are present with zero totals and no series
+    assert.ok(d.days.length >= 30);
+    const filled = d.days.filter((x: { totals: { headline: number } }) => x.totals.headline > 0);
+    assert.equal(filled.length, 1);
+    assert.equal(filled[0].totals.headline, 60);
+    assert.equal(filled[0].series[0].key, 'claude-opus-4');
+    assert.deepEqual(d.days[0].series, []);
+    const byWs = json(await send(c.port, `/api/usage?from=${now - 30 * 86_400_000}&to=${now + 1000}&groupBy=day&split=workspace`));
+    assert.equal(byWs.days.find((x: { series: unknown[] }) => x.series.length > 0).series[0].key, workspace().id);
     for (const q of ['split=evil', 'groupBy=model&split=model', 'split=model&split=workspace', 'split=', 'groupBy=day&split=session']) {
       assert.equal((await send(c.port, `/api/usage?${q}`)).status, 400, q);
     }
+    const DAYMS = 86_400_000;
+    for (const q of [`from=0&to=${401 * DAYMS}`, `from=0&to=${401 * DAYMS}&groupBy=day&split=model`]) {
+      assert.equal((await send(c.port, `/api/usage?${q}`)).status, 400, q);
+    }
+    assert.equal((await send(c.port, `/api/usage?from=0&to=${400 * DAYMS}`)).status, 200);
     for (const q of ['groupBy=evil', 'from=abc', 'from=10&to=5', 'to=-1']) {
       assert.equal((await send(c.port, `/api/usage?${q}`)).status, 400, q);
     }

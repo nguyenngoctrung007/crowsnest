@@ -86,15 +86,30 @@ export function burnRate(rows: Usage[], now: number, windowMs = 3_600_000): numb
 
 export interface DayBreakdown { day: string; totals: UsageTotals; series: { key: string; totals: UsageTotals }[] }
 
+const MAX_DAYS = 400;
+
 // One entry per local day (zone `tz`, oldest first): day totals plus the day's rows split by workspace or model.
-export function dayBreakdown(rows: Row[], split: 'workspace' | 'model', table: Record<string, Price>, tz?: string): DayBreakdown[] {
+// With `range`, every day in [from, to) is present (empty days have zero totals and no series), at most the
+// newest MAX_DAYS, so a chart axis stays continuous.
+export function dayBreakdown(
+  rows: Row[], split: 'workspace' | 'model', table: Record<string, Price>, tz?: string,
+  range?: { from: number; to: number },
+): DayBreakdown[] {
   const dayOf = dayKeyer(tz);
   const buckets = new Map<string, Row[]>();
+  if (range && range.to > range.from) {
+    // Sample every 6 h (a local day is at least 23 h) plus the last instant, so no local day is skipped.
+    const keys: string[] = [];
+    const add = (ts: number): void => { const k = dayOf(ts); if (keys.at(-1) !== k) keys.push(k); };
+    for (let t = range.from; t < range.to; t += 6 * 3_600_000) add(t);
+    add(range.to - 1);
+    for (const k of keys.slice(-MAX_DAYS)) buckets.set(k, []);
+  }
   for (const r of rows) {
     const k = dayOf(r.timestamp);
     const bucket = buckets.get(k);
     if (bucket) bucket.push(r);
-    else buckets.set(k, [r]);
+    else if (!range) buckets.set(k, [r]);
   }
   return [...buckets]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
