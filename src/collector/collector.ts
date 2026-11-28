@@ -43,16 +43,29 @@ export function createCollector(opts: { adapters: Record<string, AgentAdapter>; 
     },
   });
 
+  const stopAll = async (list: AgentAdapter[]): Promise<void> => {
+    git.stop();
+    await Promise.allSettled(list.map((a) => a.stop()));
+  };
+
   return {
     async start(sink) {
       git.start(sink);
-      for (const [kind, a] of Object.entries(adapters)) await a.start(wrap(kind, sink));
+      const started: AgentAdapter[] = [];
+      try {
+        for (const [kind, a] of Object.entries(adapters)) {
+          started.push(a); // include the failing one: it may be half-started
+          await a.start(wrap(kind, sink));
+        }
+      } catch (err) {
+        await stopAll(started);
+        throw err;
+      }
     },
-    async stop() {
-      git.stop();
-      for (const a of Object.values(adapters)) await a.stop();
+    async stop() { await stopAll(Object.values(adapters)); },
+    ingestHook(agentKind, payload) {
+      try { own(agentKind)?.ingestHook(payload); } catch { /* never throw to the hook caller */ }
     },
-    ingestHook(agentKind, payload) { own(agentKind)?.ingestHook(payload); },
     async readJobOutput(ref, maxBytes) {
       const r = route(ref);
       return r ? r.adapter.readJobOutput(r.raw, maxBytes) : null;

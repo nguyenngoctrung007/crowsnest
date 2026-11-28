@@ -68,3 +68,36 @@ test('unknown hook kind ignored; known dispatched', () => {
   c.ingestHook('claude-code', { y: 2 });
   assert.deepEqual(hooks, [{ y: 2 }]);
 });
+
+test('start failure stops git and already-started adapters, then rethrows', async () => {
+  const stopped: string[] = [];
+  const mk = (name: string, fail: boolean): AgentAdapter => ({
+    async start() { if (fail) throw new Error('boom'); },
+    async stop() { stopped.push(name); if (name === 'a') throw new Error('stop fail'); },
+    ingestHook() {}, async readJobOutput() { return null; }, async readEventDetail() { return null; },
+  });
+  let gitStopped = false;
+  const g = { observe() {}, start() {}, stop() { gitStopped = true; } } as unknown as GitProbe;
+  const c = createCollector({ adapters: { a: mk('a', false), b: mk('b', true), c: mk('c', false) }, git: g });
+  await assert.rejects(c.start({ push() {} }), /boom/);
+  assert.equal(gitStopped, true);
+  assert.deepEqual(stopped.sort(), ['a', 'b']);
+});
+
+test('stop continues past a failing adapter', async () => {
+  const stopped: string[] = [];
+  const mk = (name: string): AgentAdapter => ({
+    async start() {}, async stop() { stopped.push(name); throw new Error('x'); },
+    ingestHook() {}, async readJobOutput() { return null; }, async readEventDetail() { return null; },
+  });
+  const c = createCollector({ adapters: { a: mk('a'), b: mk('b') }, git: fakeGit().g });
+  await c.stop();
+  assert.deepEqual(stopped.sort(), ['a', 'b']);
+});
+
+test('ingestHook swallows adapter exceptions', () => {
+  const { a } = fakeAdapter([]);
+  a.ingestHook = () => { throw new Error('bad'); };
+  const c = createCollector({ adapters: { k: a }, git: fakeGit().g });
+  assert.doesNotThrow(() => c.ingestHook('k', {}));
+});
