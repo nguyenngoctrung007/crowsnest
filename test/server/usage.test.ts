@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Usage } from '../../src/core/model.ts';
 import { loadPricing, priceFor, type Price } from '../../src/server/pricing.ts';
 import { burnRate, dayBreakdown, groupBy, totals } from '../../src/server/usage.ts';
@@ -104,9 +105,21 @@ test('prefix price match', () => {
   assert.equal(priceFor('claude-opus-5', t), PRICE); // exact key wins
   assert.equal(priceFor('claude-opus-5-1-20261101', t)?.input, 99); // longest prefix wins
   assert.equal(priceFor('claude-opus-5-20261101', t), PRICE); // shorter prefix
-  assert.equal(priceFor('claude-opus-4', t)?.input, 1);
+  assert.equal(priceFor('claude-opus-4', t), null); // no version boundary: '-4' is not a date or [..] suffix
   assert.equal(priceFor('gpt-x', t), null);
   assert.equal(priceFor(null, t), null);
+});
+
+test('prefix price match requires a version boundary (date suffix or [..] tag)', () => {
+  const t = loadPricing(fileURLToPath(new URL('../../data/pricing.json', import.meta.url)));
+  assert.equal(priceFor('claude-opus-5-5[1m]', t), t['claude-opus-5-5']);
+  assert.equal(priceFor('claude-opus-5-6', t), null);
+  assert.equal(priceFor('claude-opus-5-6-20270101', t), null);
+  assert.equal(priceFor('claude-haiku-4-5-20251001', t), t['claude-haiku-4-5']);
+  assert.equal(priceFor('claude-opus-5-20261101', t), t['claude-opus-5']);
+  assert.equal(priceFor('claude-opus-5[1m]', t), t['claude-opus-5']);
+  assert.equal(priceFor('claude-opus-5-20x', t), null);
+  assert.equal(priceFor('claude-opus-5x', t), null);
 });
 
 test('loadPricing reads the models map', () => {

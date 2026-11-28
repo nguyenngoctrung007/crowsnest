@@ -8,7 +8,10 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { autostartDisable, autostartEnable, autostartEntry, autostartStatus } from '../../src/cli/autostart.ts';
-import { buildHookCommand, guardedCollector, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import { buildHookCommand, isCrowsnest, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import { startServer } from '../../src/server/http.ts';
+import { Store } from '../../src/server/store/store.ts';
+import { DeliveryRefused, guardedCollector } from '../../src/cli/wire.ts';
 import type { Collector, CollectorRecord } from '../../src/core/ports.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -175,6 +178,43 @@ describe('cli process', () => {
   });
 });
 
+describe('crowsnest detection', () => {
+  const foreignJson = () => createHttpServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ sessions: [], today: {}, app: 'other' }));
+  });
+
+  test('isCrowsnest is false for a foreign server that answers JSON 200 everywhere', async () => {
+    const foreign = foreignJson();
+    await new Promise<void>((r) => foreign.listen(0, '127.0.0.1', r));
+    try {
+      assert.equal(await isCrowsnest((foreign.address() as { port: number }).port), false);
+    } finally { foreign.close(); }
+  });
+
+  test('isCrowsnest is true for a Crow\'s Nest server', async () => {
+    const store = Store.open(':memory:');
+    const collector: Collector = { async start() {}, async stop() {}, ingestHook() {},
+      readJobOutput: async () => null, readEventDetail: async () => null };
+    const srv = await startServer({ port: 0, store, collector, pricing: {}, webRoot: null, hookToken: 'x'.repeat(64), version: '1.2.3' });
+    try {
+      assert.equal(await isCrowsnest(srv.port), true);
+    } finally { await srv.close(); store.close(); }
+  });
+
+  test('start on a port held by a foreign JSON server exits 1 instead of reporting it as running', async () => {
+    const sb = sandbox();
+    const foreign = foreignJson();
+    await new Promise<void>((r) => foreign.listen(0, '127.0.0.1', r));
+    const port = (foreign.address() as { port: number }).port;
+    try {
+      const r = run(['--no-open', '--port', String(port)], sb.env);
+      assert.equal(await r.exited, 1);
+      assert.match(r.out(), /đang được chương trình khác dùng/);
+    } finally { foreign.close(); }
+  });
+});
+
 describe('review fixes', () => {
   test('start fails fast (no hang) when the port file cannot be written', async () => {
     const sb = sandbox();
@@ -230,24 +270,32 @@ describe('review fixes', () => {
     assert.match(lines.join('\n'), /không có tệp port/);
   });
 
-  test('shutdown waits for the in-flight initial scan and drops late pushes', async () => {
+  test('shutdown waits for the in-flight initial scan and refuses late pushes', async () => {
     const applied: CollectorRecord[][] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     let startDone = false;
+    let refused: unknown = null;
     const fake: Collector = {
-      async start(sink) { await gate; sink.push([]); startDone = true; },
+      async start(sink) {
+        await gate;
+        try { sink.push([]); } catch (e) { refused = e; }
+        startDone = true;
+      },
       async stop() {},
       ingestHook() {},
       readJobOutput: async () => null,
       readEventDetail: async () => null,
     };
-    const g = guardedCollector(fake, (recs) => { applied.push(recs); }, () => {});
+    const errors: unknown[] = [];
+    const g = guardedCollector(fake, (recs) => { applied.push(recs); }, (e) => errors.push(e));
     let startDoneWhenStopped = false;
     const stopped = g.stop().then(() => { startDoneWhenStopped = startDone; });
     setTimeout(release, 30);
     await stopped;
     assert.equal(startDoneWhenStopped, true, 'stop resolved only after start settled');
-    assert.equal(applied.length, 0, 'push after stopping is dropped');
+    assert.equal(applied.length, 0, 'push after stopping is not applied');
+    assert.ok(refused instanceof DeliveryRefused, 'push after stopping throws so the adapter keeps its records and cursors');
+    assert.deepEqual(errors, [], 'a refusal while stopping is not reported');
   });
 });

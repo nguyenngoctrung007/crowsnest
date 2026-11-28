@@ -99,6 +99,18 @@ const json = (r: Res): any => JSON.parse(r.body);
 const hookHeaders = (o: Record<string, string | number> = {}) => ({ 'content-type': 'application/json', 'x-crowsnest-token': TOKEN, ...o });
 const tick = () => new Promise((r) => setImmediate(r));
 
+test('GET /api/health identifies Crow\'s Nest and keeps the API security checks', async () => {
+  const c = await setup({ version: '9.8.7' });
+  try {
+    const r = await send(c.port, '/api/health');
+    assert.equal(r.status, 200);
+    assert.deepEqual(json(r), { app: 'crowsnest', version: '9.8.7' });
+    assert.equal((await send(c.port, '/api/health', { headers: { host: `evil.example:${c.port}` } })).status, 421);
+    assert.equal((await send(c.port, '/api/health', { headers: { origin: 'http://evil.example' } })).status, 403);
+    assert.equal((await send(c.port, '/api/health', { method: 'POST' })).status, 405);
+  } finally { await c.close(); }
+});
+
 test('binds to 127.0.0.1 only', async () => {
   const c = await setup();
   try {

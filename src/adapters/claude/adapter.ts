@@ -297,7 +297,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (typeof event !== 'string' || event.length === 0 || event.length > MAX_ID) return;
     const cwd = optStr(payload.cwd);
     const input: StatusInput = { source: 'hook', event, notificationType: optStr(payload.notification_type),
-      message: optStr(payload.message), toolName: optStr(payload.tool_name), at: this.#now() };
+      message: optStr(payload.message), toolName: optStr(payload.tool_name), toolUseId: optStr(payload.tool_use_id), at: this.#now() };
     void this.#enqueue(async () => {
       const acc = this.#acc(sid);
       if (cwd && !acc.hookCwd) { acc.hookCwd = cwd; this.#dirty.add(sid); }
@@ -472,6 +472,12 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       const acc = this.#acc(id);
       if (acc.lastPid !== e.pid && (acc.lastPid !== null || acc.st.status === 'ended')) {
         // R16b: a different process now owns this session (resume): start its status afresh.
+        acc.st = initialStatus();
+        acc.endedAt = null;
+        this.#dirty.add(id);
+      } else if (acc.st.status === 'ended' && alive && acc.endedAt !== null && e.statusUpdatedAt != null
+        && e.statusUpdatedAt > acc.endedAt && (e.status === 'busy' || e.status === 'idle' || e.status === 'waiting')) {
+        // Ended (e.g. /clear) and later resumed by the same process: the registry reports it again after the end.
         acc.st = initialStatus();
         acc.endedAt = null;
         this.#dirty.add(id);

@@ -235,6 +235,25 @@ test('R16b: a new pid for a known session resets its status', async () => {
   }, 50));
 });
 
+test('a session ended and later resumed by the same process (same pid) is revived by a newer registry status', async () => {
+  await withEnv((e) => running(e, async (a, s) => {
+    const regFile = path.join(e.paths.sessionsDir, '111.json');
+    const entry = JSON.parse(await fs.readFile(regFile, 'utf8')) as Record<string, unknown>;
+    e.now.t = NOW + 1000;
+    a.ingestHook({ session_id: A, hook_event_name: 'SessionEnd', cwd: '/w' }); // e.g. /clear
+    await waitFor(() => s.session(A)?.status === 'ended');
+    // a registry write from before the end does not revive it
+    await fs.writeFile(regFile, JSON.stringify({ ...entry, status: 'idle', statusUpdatedAt: NOW + 500, updatedAt: NOW + 500 }));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(s.session(A)!.status, 'ended');
+    // /resume in the same process: the registry reports it again after the end
+    await fs.writeFile(regFile, JSON.stringify({ ...entry, status: 'idle', statusUpdatedAt: NOW + 5000, updatedAt: NOW + 5000 }));
+    await waitFor(() => s.session(A)?.status === 'idle');
+    const r = s.session(A)!;
+    assert.deepEqual([r.pid, r.endedAt, r.statusSource], [111, null, 'inferred']);
+  }, 50));
+});
+
 const hookFx = async (n: string) => JSON.parse(await fs.readFile(path.join(FX, 'hooks', `${n}.json`), 'utf8'));
 
 test('hook payload updates status with source hook', async () => {
@@ -250,6 +269,21 @@ test('hook payload updates status with source hook', async () => {
     await waitFor(() => s.session('dddd-hook-only') !== undefined);
     const d = s.session('dddd-hook-only')!;
     assert.deepEqual([d.status, d.statusSource, d.cwd, d.agentKind], ['working', 'hook', 'D:\\Dự án\\x', 'claude-code']);
+  }));
+});
+
+test('hook tool_use_id is used: a sibling PostToolUse keeps the permission wait, a PostToolUse of the waiting tool clears it', async () => {
+  await withEnv((e) => running(e, async (a, s) => {
+    const base = { session_id: A, cwd: '/w' };
+    a.ingestHook({ ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt',
+      message: 'Claude needs your permission to use Bash', tool_use_id: 'toolu_A' });
+    await waitFor(() => s.session(A)?.status === 'waiting_for_user');
+    a.ingestHook({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_B' });
+    a.ingestHook({ ...base, hook_event_name: 'Notification', notification_type: 'auth_success', message: 'flush marker' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.session(A)!.status, 'waiting_for_user');
+    a.ingestHook({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_A' });
+    await waitFor(() => s.session(A)?.status === 'working');
   }));
 });
 

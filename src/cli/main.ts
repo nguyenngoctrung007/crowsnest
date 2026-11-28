@@ -3,17 +3,15 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { get as httpGet } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCodeAdapter, type CursorStore } from '../adapters/claude/adapter.ts';
+import type { CursorStore } from '../adapters/claude/adapter.ts';
 import { claudePaths } from '../adapters/claude/paths.ts';
-import { createCollector } from '../collector/collector.ts';
-import { GitProbe } from '../collector/git-probe.ts';
 import { dataDir } from '../core/paths.ts';
 import { HOOK_EVENTS, installHooks, isOurs, uninstallHooks } from '../hooks/install.ts';
 import { startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
-import type { Collector, CollectorRecord } from '../core/ports.ts';
+import { buildCollector, guardedCollector } from './wire.ts';
 import { autostartDisable, autostartEnable, autostartStatus, type AutostartResult } from './autostart.ts';
 
 export interface CliArgs {
@@ -75,6 +73,8 @@ Cách dùng:
 `;
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const packageVersion = (): string =>
+  (JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version;
 
 function openBrowser(url: string): void {
   const [cmd, args]: [string, string[]] = process.platform === 'win32' ? ['explorer.exe', [url]]
@@ -82,16 +82,28 @@ function openBrowser(url: string): void {
   try { execFile(cmd, args, () => {}).on('error', () => {}); } catch { /* ignore */ }
 }
 
-// True when a Crow's Nest answers on this port (valid Host header, JSON 200 from /api/overview).
-function isCrowsnest(port: number): Promise<boolean> {
+const HEALTH_MAX = 4096;
+
+// True when a Crow's Nest answers on this port: GET /api/health (valid Host header) returns JSON 200 with
+// app "crowsnest". Any other server, even one answering JSON 200 everywhere, is foreign.
+export function isCrowsnest(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const req = httpGet({
-      host: '127.0.0.1', port, path: '/api/overview', headers: { Host: `127.0.0.1:${port}` }, timeout: 2000,
+      host: '127.0.0.1', port, path: '/api/health', headers: { Host: `127.0.0.1:${port}` }, timeout: 2000,
     }, (res) => {
-      const ok = res.statusCode === 200 && String(res.headers['content-type'] ?? '').includes('application/json');
-      res.resume();
-      res.on('end', () => resolve(ok));
+      if (res.statusCode !== 200 || !String(res.headers['content-type'] ?? '').includes('application/json')) {
+        res.resume();
+        resolve(false);
+        return;
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => { body += c; if (body.length > HEALTH_MAX) { res.destroy(); resolve(false); } });
+      res.on('end', () => {
+        try { resolve((JSON.parse(body) as { app?: unknown } | null)?.app === 'crowsnest'); } catch { resolve(false); }
+      });
       res.on('error', () => resolve(false));
+      res.on('close', () => resolve(false)); // no-op once resolved
     });
     req.on('timeout', () => req.destroy());
     req.on('error', () => resolve(false));
@@ -129,12 +141,11 @@ async function runStart(args: CliArgs): Promise<number> {
     setMany: (entries) => store.setCursors(entries),
     list: (prefix) => store.listCursors(prefix),
   };
-  const adapter = new ClaudeCodeAdapter({
+  const collector = buildCollector({
     paths: claudePaths(),
     cursors,
     onError: (err) => console.error(`[crowsnest] cảnh báo collector: ${errTag(err)}`),
   });
-  const collector = createCollector({ adapters: { claude: adapter }, git: new GitProbe() });
 
   const webRootDir = path.join(packageRoot, 'dist', 'web');
   const webRoot = existsSync(webRootDir) ? webRootDir : null;
@@ -144,6 +155,7 @@ async function runStart(args: CliArgs): Promise<number> {
   try {
     server = await startServer({
       port: args.port, store, collector, pricing, webRoot, hookToken, tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      version: packageVersion(),
     });
   } catch (err) {
     closeStore();
@@ -201,30 +213,6 @@ async function runStart(args: CliArgs): Promise<number> {
   });
 
   return finished;
-}
-
-// Starts the collector right away (the initial scan runs in the background) and makes shutdown safe against it:
-// once stop() is called, pushes are dropped (the store may be about to close) and stop() resolves only after the
-// in-flight start() has settled, so the caller can close the store afterwards.
-export function guardedCollector(
-  collector: Collector,
-  apply: (records: CollectorRecord[]) => void,
-  onError: (err: unknown) => void,
-): { stop(): Promise<void> } {
-  let stopping = false;
-  const started = collector.start({
-    push: (recs) => {
-      if (stopping) return;
-      try { apply(recs); } catch (err) { onError(err); }
-    },
-  }).catch(onError);
-  return {
-    async stop() {
-      stopping = true;
-      try { await collector.stop(); } catch (err) { onError(err); }
-      await started;
-    },
-  };
 }
 
 // POSIX hook commands run through a shell, so " $ ` and \ are escaped inside double quotes. On Windows paths cannot
@@ -325,7 +313,7 @@ export async function main(argv: string[]): Promise<number> {
   switch (args.cmd) {
     case 'help': console.log(HELP); return 0;
     case 'version':
-      console.log((JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version);
+      console.log(packageVersion());
       return 0;
     case 'hooks':
       try {

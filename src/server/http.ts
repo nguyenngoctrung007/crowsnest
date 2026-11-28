@@ -12,7 +12,7 @@ import { toRecordViews } from './views.ts';
 
 export interface ServerOptions {
   port: number; store: Store; collector: Collector; pricing: Record<string, Price>;
-  webRoot: string | null; hookToken: string; tz?: string;
+  webRoot: string | null; hookToken: string; tz?: string; version?: string;
 }
 export interface RunningServer {
   url: string; port: number;
@@ -79,7 +79,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   if (opts.tz !== undefined) {
     try { new Intl.DateTimeFormat('en-CA', { timeZone: opts.tz }); } catch { throw new Error(`Invalid time zone: ${opts.tz}`); }
   }
-  const ctx: ApiContext = { store: opts.store, collector: opts.collector, pricing: opts.pricing, tz: opts.tz };
+  const ctx: ApiContext = { store: opts.store, collector: opts.collector, pricing: opts.pricing, tz: opts.tz, version: opts.version };
   const hub = new SseHub();
   let webRoot: string | null = null;
   if (opts.webRoot !== null) {

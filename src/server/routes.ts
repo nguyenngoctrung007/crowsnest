@@ -8,7 +8,7 @@ import { jobViews, toEventView } from './views.ts';
 
 // JSON API handlers (GET only). The router in http.ts handles security, methods, SSE and hooks.
 
-export interface ApiContext { store: Store; collector: Collector; pricing: Record<string, Price>; tz?: string }
+export interface ApiContext { store: Store; collector: Collector; pricing: Record<string, Price>; tz?: string; version?: string }
 export interface ApiResult { status: number; body: unknown }
 export type ApiHandler = (query: URLSearchParams) => Promise<ApiResult>;
 
@@ -146,6 +146,8 @@ function usage(c: ApiContext, q: URLSearchParams): ApiResult {
 // Resolves decoded path segments after `/api/` to a handler, or null when no such route exists.
 export function matchApi(c: ApiContext, seg: string[]): ApiHandler | null {
   const [a, id, sub] = seg;
+  // Identifies a running Crow's Nest (the CLI checks it before starting a second one).
+  if (seg.length === 1 && a === 'health') return async () => ok({ app: 'crowsnest', version: c.version ?? null });
   if (seg.length === 1 && a === 'overview') return async () => overview(c);
   if (seg.length === 1 && a === 'workspaces') return async () => workspaces(c);
   if (seg.length === 1 && a === 'usage') return async (q) => usage(c, q);
