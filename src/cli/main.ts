@@ -8,7 +8,7 @@ import { claudePaths } from '../adapters/claude/paths.ts';
 import { createCollector } from '../collector/collector.ts';
 import { GitProbe } from '../collector/git-probe.ts';
 import { dataDir } from '../core/paths.ts';
-import { HOOK_EVENTS, installHooks, uninstallHooks } from '../hooks/install.ts';
+import { HOOK_EVENTS, installHooks, isOurs, uninstallHooks } from '../hooks/install.ts';
 import { startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
@@ -193,10 +193,6 @@ function hookCommand(): string | null {
 }
 
 type HookGroup = { hooks?: { command?: unknown }[] };
-const isOurCommand = (c: unknown): boolean => {
-  const s = typeof c === 'string' ? c.replaceAll('\\', '/') : '';
-  return s.includes('crowsnest') && s.includes('hooks/hook-client');
-};
 
 // Read-only. Same ownership marker as src/hooks/install.ts.
 function countOurHooks(settingsFile: string): { state: 'missing' | 'invalid' | 'ok'; events: number } {
@@ -206,7 +202,7 @@ function countOurHooks(settingsFile: string): { state: 'missing' | 'invalid' | '
     let events = 0;
     for (const ev of HOOK_EVENTS) {
       const list = s.hooks?.[ev];
-      if (Array.isArray(list) && list.some((g: HookGroup) => Array.isArray(g?.hooks) && g.hooks.some((h) => isOurCommand(h?.command)))) events++;
+      if (Array.isArray(list) && list.some((g: HookGroup) => Array.isArray(g?.hooks) && g.hooks.some((h) => isOurs(h?.command)))) events++;
     }
     return { state: 'ok', events };
   } catch { return { state: 'invalid', events: 0 }; }

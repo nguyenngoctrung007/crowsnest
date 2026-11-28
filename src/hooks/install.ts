@@ -29,7 +29,7 @@ type Json = Record<string, unknown>;
 // it contains both `crowsnest` and `hooks/hook-client`. Install uses it for idempotency
 // (and to replace stale commands), uninstall uses it to remove only our entries.
 // Anything else is the user's and is never touched.
-function isOurs(command: unknown): boolean {
+export function isOurs(command: unknown): boolean {
   if (typeof command !== 'string') return false;
   const c = command.replaceAll('\\', '/');
   return c.includes('crowsnest') && c.includes('hooks/hook-client');
