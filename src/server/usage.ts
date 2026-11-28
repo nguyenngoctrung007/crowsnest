@@ -1,0 +1,84 @@
+import type { Usage } from '../core/model.ts';
+import { priceFor, type Price } from './pricing.ts';
+
+export interface UsageTotals {
+  headline: number; // input + output + cacheWrite (cacheRead and thinking excluded)
+  input: number; output: number; cacheWrite: number; cacheRead: number;
+  thinking: number; // subset of output, shown for information only
+  costUsd: number | null; // null when no row could be priced
+  unpricedTokens: number; // headline tokens of rows with no price
+}
+
+type Row = Usage & { workspaceId: string | null };
+
+const headlineOf = (r: Usage): number => r.inputTokens + r.outputTokens + r.cacheCreationTokens;
+
+export function totals(rows: Usage[], table: Record<string, Price>): UsageTotals {
+  const t: UsageTotals = {
+    headline: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, thinking: 0,
+    costUsd: null, unpricedTokens: 0,
+  };
+  let cost = 0;
+  let pricedRows = 0;
+  for (const r of rows) {
+    t.headline += headlineOf(r);
+    t.input += r.inputTokens;
+    t.output += r.outputTokens;
+    t.cacheWrite += r.cacheCreationTokens;
+    t.cacheRead += r.cacheReadTokens;
+    t.thinking += r.thinkingTokens;
+    const p = priceFor(r.model, table);
+    if (p === null) {
+      t.unpricedTokens += headlineOf(r);
+      continue;
+    }
+    pricedRows++;
+    cost += (r.inputTokens * p.input + r.outputTokens * p.output
+      + r.cacheCreationTokens * p.cacheWrite + r.cacheReadTokens * p.cacheRead) / 1_000_000;
+  }
+  if (pricedRows > 0) t.costUsd = cost;
+  return t;
+}
+
+// Local calendar day as YYYY-MM-DD in the given zone (system zone when omitted).
+function dayKeyer(tz?: string): (ts: number) => string {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return (ts) => fmt.format(new Date(ts));
+}
+
+export function groupBy(
+  rows: Row[],
+  key: 'day' | 'workspace' | 'model' | 'session',
+  table: Record<string, Price>,
+  tz?: string,
+): { key: string; totals: UsageTotals }[] {
+  const dayOf = key === 'day' ? dayKeyer(tz) : null;
+  const keyOf = (r: Row): string => {
+    switch (key) {
+      case 'day': return dayOf!(r.timestamp);
+      case 'workspace': return r.workspaceId ?? '(none)';
+      case 'model': return r.model ?? '(unknown)';
+      case 'session': return r.sessionId;
+    }
+  };
+  const buckets = new Map<string, Row[]>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    const bucket = buckets.get(k);
+    if (bucket) bucket.push(r);
+    else buckets.set(k, [r]);
+  }
+  const groups = [...buckets].map(([k, rs]) => ({ key: k, totals: totals(rs, table) }));
+  if (key === 'day') groups.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  else groups.sort((a, b) => b.totals.headline - a.totals.headline);
+  return groups;
+}
+
+// Headline tokens per hour over the window (now - windowMs, now].
+export function burnRate(rows: Usage[], now: number, windowMs = 3_600_000): number {
+  let tokens = 0;
+  for (const r of rows) {
+    if (r.timestamp > now - windowMs && r.timestamp <= now) tokens += headlineOf(r);
+  }
+  return tokens / (windowMs / 3_600_000);
+}

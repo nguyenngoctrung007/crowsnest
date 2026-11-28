@@ -1,0 +1,121 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Usage } from '../../src/core/model.ts';
+import { loadPricing, priceFor, type Price } from '../../src/server/pricing.ts';
+import { burnRate, groupBy, totals } from '../../src/server/usage.ts';
+
+const PRICE: Price = { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 }; // USD per 1M tokens
+const table: Record<string, Price> = { 'model-a': PRICE };
+
+type Row = Usage & { workspaceId: string | null };
+
+function row(over: Partial<Row> = {}): Row {
+  return {
+    messageId: 'm', sessionId: 's1', jobId: null, model: 'model-a', timestamp: 0,
+    inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0,
+    workspaceId: 'C:\\repo', ...over,
+  };
+}
+
+test('headline excludes cacheRead and thinking', () => {
+  const t = totals([row({ inputTokens: 100, outputTokens: 20, cacheCreationTokens: 30, cacheReadTokens: 999, thinkingTokens: 7 })], table);
+  assert.equal(t.headline, 150);
+  assert.equal(t.input, 100);
+  assert.equal(t.output, 20);
+  assert.equal(t.cacheWrite, 30);
+  assert.equal(t.cacheRead, 999);
+  assert.equal(t.thinking, 7);
+});
+
+test('cost uses all four rates', () => {
+  // 1M of each kind: 10 + 50 + 12.5 + 1 = 73.5 USD
+  const t = totals([row({
+    inputTokens: 1_000_000, outputTokens: 1_000_000, cacheCreationTokens: 1_000_000, cacheReadTokens: 1_000_000,
+  })], table);
+  assert.equal(t.costUsd, 73.5);
+  assert.equal(t.unpricedTokens, 0);
+});
+
+test('unknown model counted as unpriced', () => {
+  const t = totals([
+    row({ inputTokens: 1_000_000 }),
+    row({ model: 'mystery-9', inputTokens: 400, outputTokens: 100, cacheCreationTokens: 50, cacheReadTokens: 5000 }),
+    row({ model: null, inputTokens: 25 }),
+  ], table);
+  assert.equal(t.costUsd, 10); // only the priced row contributes
+  assert.equal(t.unpricedTokens, 575); // headline tokens of unpriced rows: 400+100+50 and 25
+  assert.equal(t.headline, 1_000_000 + 550 + 25);
+});
+
+test('cost is null when no row is priced', () => {
+  const t = totals([row({ model: 'mystery-9', inputTokens: 10 })], table);
+  assert.equal(t.costUsd, null);
+  assert.equal(t.unpricedTokens, 10);
+});
+
+test('group by day uses local timezone boundary', () => {
+  const tz = 'Asia/Ho_Chi_Minh'; // UTC+7, no DST
+  const lateEvening = Date.UTC(2026, 10, 28, 16, 30); // 2026-11-28 23:30 local
+  const shortlyAfterMidnight = Date.UTC(2026, 10, 28, 17, 30); // 2026-11-29 00:30 local
+  const groups = groupBy([
+    row({ timestamp: lateEvening, inputTokens: 1 }),
+    row({ timestamp: shortlyAfterMidnight, inputTokens: 2 }),
+  ], 'day', table, tz);
+  assert.deepEqual(groups.map((g) => g.key), ['2026-11-28', '2026-11-29']);
+  assert.equal(groups[0].totals.headline, 1);
+  assert.equal(groups[1].totals.headline, 2);
+});
+
+test('group by workspace and model', () => {
+  const rows = [
+    row({ workspaceId: 'C:\\a', inputTokens: 5 }),
+    row({ workspaceId: 'C:\\a', inputTokens: 5 }),
+    row({ workspaceId: null, inputTokens: 3 }),
+  ];
+  const byWs = groupBy(rows, 'workspace', table);
+  assert.equal(byWs.find((g) => g.key === 'C:\\a')?.totals.headline, 10);
+  assert.equal(byWs.reduce((n, g) => n + g.totals.headline, 0), 13);
+  const byModel = groupBy(rows, 'model', table);
+  assert.equal(byModel.length, 1);
+  assert.equal(byModel[0].totals.headline, 13);
+});
+
+test('burn rate over last hour', () => {
+  const now = Date.UTC(2026, 10, 28, 12, 0);
+  const rows = [
+    row({ timestamp: now - 3_600_000 - 1, inputTokens: 1000 }), // outside window
+    row({ timestamp: now - 1_800_000, inputTokens: 300, outputTokens: 100, cacheReadTokens: 9999 }), // inside
+    row({ timestamp: now - 60_000, cacheCreationTokens: 600 }), // inside
+  ];
+  assert.equal(burnRate(rows, now), 1000);
+  // half-hour window only holds the 600-token row: 600 tokens in 0.5h = 1200 per hour
+  assert.equal(burnRate(rows, now, 1_800_000), 1200);
+});
+
+test('prefix price match', () => {
+  const t: Record<string, Price> = {
+    'claude-opus-5': PRICE,
+    'claude-opus-5-1': { ...PRICE, input: 99 },
+    'claude-opus': { ...PRICE, input: 1 },
+  };
+  assert.equal(priceFor('claude-opus-5', t), PRICE); // exact key wins
+  assert.equal(priceFor('claude-opus-5-1-20261101', t)?.input, 99); // longest prefix wins
+  assert.equal(priceFor('claude-opus-5-20261101', t), PRICE); // shorter prefix
+  assert.equal(priceFor('claude-opus-4', t)?.input, 1);
+  assert.equal(priceFor('gpt-x', t), null);
+  assert.equal(priceFor(null, t), null);
+});
+
+test('loadPricing reads the models map', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cn-pricing-'));
+  try {
+    const file = path.join(dir, 'pricing.json');
+    writeFileSync(file, JSON.stringify({ _source: 'x', _updated: null, models: { 'model-a': PRICE } }));
+    assert.deepEqual(loadPricing(file), { 'model-a': PRICE });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
