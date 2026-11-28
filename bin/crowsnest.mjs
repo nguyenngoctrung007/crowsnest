@@ -1,2 +1,5 @@
 #!/usr/bin/env node
-import "../dist/cli/main.js";
+import { installWarningFilter } from "../dist/cli/warnings.js";
+
+installWarningFilter();
+await import("../dist/cli/main.js");
