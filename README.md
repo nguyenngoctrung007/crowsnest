@@ -4,12 +4,35 @@ Crow's Nest is a local, read-only web portal that observes Claude Code on one ma
 
 If you run several Claude Code sessions at once, in different repos and worktrees, with background commands and subagents on top, it is hard to tell what is running, what is stuck waiting for your answer, and how many tokens it all costs. Crow's Nest reads the files Claude Code already writes and shows them in one page in your browser. It does not change anything in your Claude Code setup, apart from two optional actions listed under [Security model](#security-model).
 
+## Quick start (Windows)
+
+One time, from the folder where you cloned this repository (the folder name must contain "crowsnest", which the hook installer checks):
+
+```
+npm install
+npm run build
+npm link
+```
+
+`npm link` creates the global `crowsnest` command and points it at this clone, so keep the clone where it is.
+
+Daily use, pick one:
+
+- Run `crowsnest`. It opens http://127.0.0.1:4747. If Crow's Nest is already running, it only opens the browser.
+- Or run `crowsnest autostart enable` once. Crow's Nest then starts hidden at every Windows login, and you just bookmark http://127.0.0.1:4747.
+
+Optional, for instant "waiting for you" status: `crowsnest hooks install`.
+
+To stop: press Ctrl+C in the terminal where it runs. A hidden autostart instance has no window, so end the `node` process in Task Manager (or sign out). To stop it starting at login: `crowsnest autostart disable`. To remove the hooks: `crowsnest hooks uninstall`. Full cleanup is under [Data and cleanup](#data-and-cleanup).
+
+Why it runs on your machine and not in Docker: it needs the host's process ids (to tell which sessions are alive), your `~/.claude` folder and the Windows temp folder, and a container would not see them.
+
 ## What you see
 
 - **Overview.** Sessions grouped by state: waiting for you first, then working, idle, recently ended, and a separate group for automated sessions. Active background jobs and today's token totals sit alongside. Updates arrive live.
 - **Session detail.** A timeline of messages, tool calls and results, background jobs and status changes, with subagents and the models used. Job output and full event detail are loaded on demand.
 - **Workspaces.** Every directory and git worktree where a session ran, with branch, dirty state and ahead/behind counts. Two active interactive sessions in the same worktree are flagged as a high conflict; active sessions in different worktrees of the same repo are flagged as informational.
-- **Usage.** Tokens by day, repo (workspace), model and session, with an API-equivalent cost estimate. The estimate is computed from `data/pricing.json` (USD per 1M tokens); a model that is not in that table gets no estimate. It is not what you are billed, especially on a subscription.
+- **Usage.** Tokens by day, repo (workspace), model and session, with an API-equivalent cost estimate. The estimate is computed from `data/pricing.json` (USD per 1M tokens); a model that is not in that table gets no estimate. The shipped table has no models yet, so until you add prices the Usage view shows token counts only. It is not what you are billed, especially on a subscription.
 
 ## Requirements
 
@@ -26,6 +49,8 @@ npm install
 npm run build
 node bin/crowsnest.mjs
 ```
+
+(or use `npm link` as in the Quick start to get the `crowsnest` command).
 
 Once published to npm, `npx crowsnest` will do the same.
 
@@ -61,7 +86,7 @@ Crow's Nest works without hooks. Hooks add precise, immediate status: a permissi
 - Adds one hook command for these events: `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`.
 - Is idempotent, and never touches hooks that are not its own (it recognises its own by the path of the hook client).
 
-The hook client is fire-and-forget: it writes nothing to stdout or stderr, always exits 0, gives up in under a second, and posts only to `127.0.0.1` with the token. If Crow's Nest is not running, the hook does nothing and Claude Code is neither slowed nor blocked.
+The hook client is fire-and-forget: it writes nothing to stdout or stderr, always exits 0, gives up within 900 ms, and posts only to `127.0.0.1` with the token. If Crow's Nest is not running, the hook does nothing and Claude Code is neither slowed nor blocked.
 
 To remove: `crowsnest hooks uninstall`. The backup file stays in the same folder.
 
@@ -75,9 +100,9 @@ Crow's Nest sees your prompts and tool calls, so the design is conservative.
 
 - **Localhost only.** The server binds to `127.0.0.1`, never to another interface.
 - **DNS rebinding and cross-site requests.** Every request must carry a `Host` of `127.0.0.1:<port>` or `localhost:<port>`. An `Origin`, when present, must be that same origin. Requests marked `Sec-Fetch-Site: cross-site` or `same-site` (which includes another local port) are refused. No CORS headers are ever sent.
-- **Strict CSP.** `default-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`, `form-action 'none'`, plus `nosniff` and `no-referrer`.
+- **Strict CSP.** `default-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`, `form-action 'none'`, `base-uri 'none'`, plus `nosniff`, `no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
 - **Hook endpoint is authenticated.** `POST /api/hooks/<agent>` requires a random 256-bit token (`X-Crowsnest-Token`), compared in constant time. The token is generated on first start and stored in `hook-token` in the data directory (mode 0600 where the OS supports it). Hook requests may not carry an `Origin`, must be JSON, and are capped at 64 KB.
-- **Read-only on Claude Code's files.** It only reads `~/.claude` (the sessions registry and project transcripts) and the Claude temp directory (background task output). Exactly two actions write outside Crow's Nest's own data directory: `hooks install` / `hooks uninstall` modify `settings.json` (with a backup), and `autostart enable` writes one file into the Windows Startup folder (`autostart disable` removes it).
+- **Read-only on Claude Code's files.** It only reads `~/.claude` (the sessions registry and project transcripts) and the Claude temp directory (background task output). Exactly two actions write outside Crow's Nest's own data directory: `hooks install` / `hooks uninstall` modify `settings.json` (with a backup), and `autostart enable` writes one file (`crowsnest.cmd`) into the Windows Startup folder (`autostart disable` removes it).
 - **Session keys are never read.** The `~/.claude/sessions/*.key` files are skipped and never opened.
 - **Secrets are redacted.** Text that is stored or shown is passed through a redactor (provider key formats, tokens, JWTs, PEM private keys, URL passwords, `password=`-style pairs, secret-looking CLI flags), and only snippets of at most 150 characters are stored. Full event detail and job output are read from Claude Code's files on request, not copied into the database.
 - **git without a shell.** git is started with `execFile` (no shell), with `--no-optional-locks`, `core.fsmonitor=false`, `core.untrackedCache=false` and `GIT_OPTIONAL_LOCKS=0`, so a status check does not take locks or rewrite the index. It only runs `rev-parse`, `status` and `config --get`.
@@ -109,7 +134,7 @@ To uninstall completely:
 ## Development
 
 ```
-npm test            # node:test, no extra runner
+npm test            # node:test, no extra runner; run `npm run build` first or the end-to-end smoke test (test/e2e) is skipped
 npm run typecheck   # tsc --noEmit
 npm run build       # tsc, vite build of the web UI, then a gzip size check of dist/web (budget 150 KB)
 npm run dev         # run the CLI straight from TypeScript
