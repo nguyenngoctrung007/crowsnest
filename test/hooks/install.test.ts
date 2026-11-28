@@ -308,7 +308,7 @@ test('missing settings + failed write leaves no placeholder or temp file', () =>
 });
 
 test('marker is case-insensitive (CrowsNest checkout folder)', () => {
-  const cmd = String.raw`"C:DevCrowsNestdisthooksHook-Client.js"`;
+  const cmd = '"C:\\Dev\\CrowsNest\\dist\\hooks\\Hook-Client.js"';
   const t = setup(JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: cmd }] }] } }));
   try {
     assert.deepEqual(uninstallHooks(t.file, fixedNow), { removed: 1 });
