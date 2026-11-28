@@ -107,7 +107,7 @@ test('waiting clears via registry idle, dead pid, transcript pending 0, or hooks
   const idle = nextStatus(iw, { source: 'registry', status: 'idle', alive: true, at: 5 });
   assert.deepEqual([idle.status, idle.waitingReason], ['idle', null]);
   assert.equal(nextStatus(iw, { source: 'registry', status: 'busy', alive: false, at: 5 }).status, 'ended');
-  const t = nextStatus(iw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 2 });
+  const t = nextStatus(iw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 1000 + 6 * MIN });
   assert.deepEqual([t.status, t.source, t.waitingReason], ['working', 'inferred', null]);
   assert.equal(nextStatus(iw, hook('pretooluse-bash')).status, 'working');
   assert.equal(nextStatus(iw, hook('stop')).status, 'idle');
@@ -178,8 +178,8 @@ test('R18: registry waiting older than the latest hook is stale and ignored', ()
   assert.equal(nextStatus(h, reg('waiting', 6000, { waitingFor: 'permission prompt' })).status, 'waiting_for_user');
 });
 test('waiting cleared by transcript activity drops waitingOrigin', () => {
-  const rw = nextStatus(base({ status: 'working' }), reg('waiting', 1000, { waitingFor: 'permission prompt' }));
-  const t = nextStatus(rw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 2 });
+  const rw = nextStatus(base({ status: 'working' }), hook('notification-permission', 1000));
+  const t = nextStatus(rw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 1000 + 6 * MIN });
   assert.deepEqual([t.status, 'waitingOrigin' in t, 'waitingSince' in t], ['working', false, false]);
 });
 
