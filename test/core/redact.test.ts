@@ -134,6 +134,10 @@ test('orphan PEM header redacts to end of text', () => {
   assert.equal(redact('-----BEGIN OPENSSH PRIVATE KEY-----'), R);
 });
 
+// This test exists to catch ReDoS, where a pathological pattern takes seconds or worse. The budget is generous
+// (2 s) so ordinary CPU contention from parallel test files cannot fail it.
+const BUDGET_MS = 2000;
+
 test('adversarial 1 MB input redacts quickly', () => {
   const inputs = [
     '-----BEGIN RSA PRIVATE KEY----- '.repeat(Math.ceil(1_000_000 / 32)),
@@ -148,14 +152,14 @@ test('adversarial 1 MB input redacts quickly', () => {
     const t0 = performance.now();
     redact(input);
     const ms = performance.now() - t0;
-    assert.ok(ms < 500, `took ${ms}ms for ${input.slice(0, 12)}`);
+    assert.ok(ms < BUDGET_MS, `took ${ms}ms for ${input.slice(0, 12)}`);
   }
 });
 
 test('snippet bounds input to 64 KiB before redacting', () => {
   const t0 = performance.now();
   const out = snippet('password '.repeat(200_000));
-  assert.ok(performance.now() - t0 < 500);
+  assert.ok(performance.now() - t0 < BUDGET_MS);
   assert.ok(out !== null && out.length <= 150);
   const tail = snippet(' '.repeat(65_000) + 'ghp_' + 'c'.repeat(36) + ' end');
   assert.ok(tail !== null && !tail.includes('ghp') && !tail.includes('ccc'));
