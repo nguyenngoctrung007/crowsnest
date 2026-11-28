@@ -58,10 +58,21 @@ test('snippet truncates to 150 after redaction', () => {
   assert.equal(snippet('  a \n b '), 'a b');
 });
 
+// Helper: the secret starts `before` chars before the 150-char cut in the ORIGINAL text, so the cut falls inside
+// the secret span (before >= 2 secret chars precede it) and at least one secret char follows it.
+function straddle(secret: string, before: number): { text: string; secretStart: number } {
+  const lead = 'x'.repeat(149 - before - 1) + ' ';
+  const text = lead + secret;
+  assert.ok(lead.length + before === 149 && text.length > 150 && lead.length + secret.length > 150);
+  return { text, secretStart: lead.length };
+}
+
 test('secret straddling the cut is still redacted', () => {
-  const out = snippet('x'.repeat(140) + ' ghp_' + 'b'.repeat(36));
+  const secret = 'ghp_' + 'b'.repeat(36);
+  const { text } = straddle(secret, 6); // cut falls 6 chars into the secret
+  const out = snippet(text);
   assert.ok(out !== null);
-  assert.ok(!out.includes('ghp_'));
+  for (const frag of ['ghp', 'gh', 'bb']) assert.ok(!out.includes(frag), frag);
   assert.ok(out.length <= 150);
 });
 
@@ -172,12 +183,16 @@ test('snippet truncation never leaves a lone surrogate', () => {
 });
 
 test('secret straddling the cut leaves no prefix, even mid-secret', () => {
-  const aws = 'AKIA' + 'ABCDEFGHIJKLMNOP';
-  const a = snippet('x'.repeat(133) + ' ' + aws);
-  assert.ok(a !== null && !a.includes('AKI') && !a.includes('ABC'));
-  const gh = 'ghp_' + 'b'.repeat(36);
-  const b = snippet('x'.repeat(146) + ' ' + gh);
-  assert.ok(b !== null && !b.includes('gh') && !b.includes('bb'));
-  const c = snippet('x'.repeat(130) + ' password=' + 'secretvalue123');
-  assert.ok(c !== null && !c.includes('secretv'));
+  const cases: [string, number, string[]][] = [
+    ['AKIA' + 'ABCDEFGHIJKLMNOP', 10, ['AKI', 'ABC', 'AK']],
+    ['ghp_' + 'b'.repeat(36), 3, ['gh', 'bb']],
+    ['password=' + 'secretvalue123', 12, ['secretv', 'secr']],
+  ];
+  for (const [secret, before, frags] of cases) {
+    const { text, secretStart } = straddle(secret, before);
+    assert.ok(secretStart + before === 149); // 149 = chars kept before the ellipsis
+    const out = snippet(text);
+    assert.ok(out !== null && out.length <= 150, secret);
+    for (const f of frags) assert.ok(!out.includes(f), `${secret}: ${f} in ${out.slice(-40)}`);
+  }
 });
