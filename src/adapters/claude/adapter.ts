@@ -1,6 +1,7 @@
 // Claude Code adapter: backfills transcripts/registry/task files, then watches them live.
 // Read-only on ~/.claude and the temp dir. The cursor store holds tail offsets plus small per-session/job
 // summaries so a restart resumes without re-reading (and without overwriting stored fields with partial data).
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -14,7 +15,14 @@ import { readNewLines, type TailState } from './tail.ts';
 import { jobStatusFrom, listTaskFiles, parseExitTrailer, readOutputTail, type TaskFile } from './tasks.ts';
 import { parseTranscriptLine } from './transcript.ts';
 
-export interface CursorStore { get(key: string): string | null; set(key: string, v: string): void }
+// Key/value persistence (the Store's cursors table). setMany must be atomic; a null value deletes.
+export interface CursorStore {
+  get(key: string): string | null;
+  set(key: string, v: string): void;
+  delete(key: string): void;
+  setMany(entries: [string, string | null][]): void;
+  list(prefix: string): [string, string][];
+}
 
 export interface ClaudeAdapterOptions {
   paths: ClaudePaths;
@@ -22,15 +30,20 @@ export interface ClaudeAdapterOptions {
   now?: () => number;
   reconcileMs?: number; // default 5000
   isAlive?: (pid: number) => boolean; // default isPidAlive (injectable for tests)
+  onError?: (err: unknown) => void; // failures are retried on the next reconcile; this only reports them
 }
 
 const BATCH = 500;
 const DEBOUNCE_MS = 150;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const GC_AFTER_MS = 30 * DAY_MS;
 const DETAIL_MAX = 64 * 1024;
+const DETAIL_MARGIN = 8 * 1024; // read past the cap so a secret crossing it is redacted whole before truncation
 const META_MAX = 64 * 1024;
 const TASK_TAIL = 4096;
+const HEAD_BYTES = 4096;
 const MAX_ID = 200;
+const K = { tail: 'claude:tail:', session: 'claude:session:', job: 'claude:job:', agent: 'claude:agent:', live: 'claude:live' };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -39,8 +52,11 @@ const minOf = (a: number | null, b: number | null | undefined): number | null =>
   b == null ? a : a === null ? b : Math.min(a, b);
 const maxOf = (a: number | null, b: number | null | undefined): number | null =>
   b == null ? a : a === null ? b : Math.max(a, b);
+const parseJson = (raw: string | null): unknown => { if (raw === null) return null; try { return JSON.parse(raw); } catch { return null; } };
 
-interface FileCursor extends TailState { sid?: string; lastTs?: number }
+// TailState plus: session id of the file, last line timestamp, the job id used for a subagent file (fixed once
+// chosen so a file's usage is never split), and a hash of the first bytes to detect truncate-and-regrow.
+interface FileCursor extends TailState { sid?: string; lastTs?: number; job?: string; mtimeMs?: number; headLen?: number; head?: string }
 
 // Persisted per-session accumulator (key claude:session:<id>).
 interface SessAcc {
@@ -67,6 +83,31 @@ function isInside(root: string, target: string): boolean {
   const rel = path.relative(norm(root), norm(target));
   return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
+function utf8Prefix(buf: Buffer, max: number): Buffer {
+  if (buf.length <= max) return buf;
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--; // never split a multi-byte character
+  return buf.subarray(0, end);
+}
+async function readAt(fh: fsp.FileHandle, pos: number, len: number): Promise<Buffer> {
+  const buf = Buffer.alloc(len);
+  let got = 0;
+  while (got < len) {
+    const { bytesRead } = await fh.read(buf, got, len - got, pos + got);
+    if (bytesRead === 0) break;
+    got += bytesRead;
+  }
+  return buf.subarray(0, got);
+}
+async function headHash(file: string, len: number): Promise<string | null> {
+  try {
+    const fh = await fsp.open(file, 'r');
+    try {
+      const b = await readAt(fh, 0, len);
+      return b.length === len ? createHash('sha1').update(b).digest('hex') : null;
+    } finally { await fh.close(); }
+  } catch { return null; }
+}
 
 export class ClaudeCodeAdapter implements CollectorQueries {
   readonly #paths: ClaudePaths;
@@ -74,14 +115,17 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   readonly #now: () => number;
   readonly #reconcileMs: number;
   readonly #isAlive: (pid: number) => boolean;
+  readonly #onError: (err: unknown) => void;
 
   #sink: CollectorSink | null = null;
   #stopped = false;
   #backfilling = false;
+  #backfillDone = false;
   #queue: Promise<void> = Promise.resolve();
   #watchers = new Map<string, fs.FSWatcher>();
   #timers = new Map<string, NodeJS.Timeout>();
   #reconcileTimer: NodeJS.Timeout | null = null;
+  #generation = 0; // reconcile count
 
   #sessions = new Map<string, SessAcc>();
   #sessEmitted = new Map<string, string>();
@@ -93,16 +137,20 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #alive = new Map<string, boolean>();
 
   #files = new Map<string, FileCursor>();
+  #sessFiles = new Map<string, Set<string>>(); // session id -> transcript files seen
+  #retry = new Set<string>(); // files whose processing failed: retried on reconcile
+  #deferred = new Map<string, number>(); // unmapped subagent file -> generation it was deferred in
   #jobs = new Map<string, JobBlob>();
   #jobEmitted = new Map<string, string>();
   #jobWritten = new Map<string, string>();
   #jobAux = new Map<string, JobAux>();
   #jobRefresh = new Set<string>();
+  #pendingMeta = new Map<string, string>(); // job id -> meta path, for jobs not yet seen
   #agents = new Map<string, string | null>(); // agentId -> Agent tool_use id
   #tasks = new Map<string, TaskFile>(); // taskId -> latest task file
 
   #out: CollectorRecord[] = [];
-  #writes = new Map<string, string>();
+  #writes = new Map<string, string | null>();
 
   constructor(opts: ClaudeAdapterOptions) {
     this.#paths = opts.paths;
@@ -110,6 +158,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     this.#now = opts.now ?? Date.now;
     this.#reconcileMs = opts.reconcileMs ?? 5000;
     this.#isAlive = opts.isAlive ?? isPidAlive;
+    this.#onError = opts.onError ?? (() => {});
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -118,11 +167,12 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (this.#sink) return;
     this.#sink = sink;
     this.#stopped = false;
-    try {
-      const live = JSON.parse(this.#cursors.get('claude:live') ?? '[]') as unknown;
+    await this.#enqueue(async () => {
+      await this.#gc();
+      const live = parseJson(this.#cursors.get(K.live));
       if (Array.isArray(live)) for (const id of live) if (typeof id === 'string') this.#live.add(id);
-    } catch { /* corrupt list: start empty */ }
-    this.#liveWritten = JSON.stringify([...this.#live].sort());
+      this.#liveWritten = JSON.stringify([...this.#live].sort());
+    });
     await this.#enqueue(() => this.#backfill());
     if (this.#stopped) return;
     this.#ensureWatchers();
@@ -142,11 +192,11 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     this.#sink = null;
   }
 
-  // All state changes run one at a time on this chain; failures never break it.
+  // All state changes run one at a time on this chain; failures are reported and never break it.
   #enqueue(fn: () => Promise<void>): Promise<void> {
     const run = this.#queue.then(async () => {
       if (this.#sink === null) return; // stopped (or never started)
-      try { await fn(); } catch { /* keep the adapter alive; the next event/reconcile retries */ }
+      try { await fn(); } catch (err) { try { this.#onError(err); } catch { /* reporter failed */ } }
     });
     this.#queue = run;
     return run;
@@ -183,7 +233,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #onProjectsEvent(name: string | null): void {
     if (!name) return;
     const abs = path.join(this.#paths.projectsDir, name);
-    if (name.endsWith('.jsonl') && this.#classify(abs)) this.#debounce(abs, () => this.#processFile(abs));
+    if (name.endsWith('.jsonl') && this.#classify(abs)) this.#debounce(abs, async () => { await this.#processFile(abs); });
     else if (name.endsWith('.meta.json')) this.#debounce(abs, () => this.#onMeta(abs));
   }
 
@@ -191,6 +241,36 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (!name || !name.endsWith('.output')) return;
     const abs = path.join(this.#paths.tempRoot, name);
     this.#debounce(abs, () => this.#onTaskFile(abs));
+  }
+
+  // Startup GC: tail cursors of vanished files; summaries of sessions ended more than 30 days ago.
+  async #gc(): Promise<void> {
+    const del: [string, string | null][] = [];
+    for (const [key] of this.#cursors.list(K.tail)) {
+      try { await fsp.stat(key.slice(K.tail.length)); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') del.push([key, null]);
+      }
+    }
+    const cutoff = this.#now() - GC_AFTER_MS;
+    const gone = new Set<string>();
+    for (const [key, raw] of this.#cursors.list(K.session)) {
+      const acc = parseJson(raw) as SessAcc | null;
+      if (!acc || (acc.st?.status === 'ended' && acc.endedAt !== null && acc.endedAt < cutoff)) {
+        del.push([key, null]);
+        gone.add(key.slice(K.session.length));
+      }
+    }
+    const goneJobs = new Set<string>();
+    for (const [key, raw] of this.#cursors.list(K.job)) {
+      const b = parseJson(raw) as JobBlob | null;
+      if (!b || !isObj(b.job) || gone.has(b.job.sessionId)) { del.push([key, null]); goneJobs.add(key.slice(K.job.length)); }
+    }
+    for (const [key, v] of this.#cursors.list(K.agent)) if (goneJobs.has(v)) del.push([key, null]);
+    if (gone.size) {
+      const live = parseJson(this.#cursors.get(K.live));
+      if (Array.isArray(live)) del.push([K.live, JSON.stringify(live.filter((id) => !gone.has(id)).sort())]);
+    }
+    if (del.length) this.#cursors.setMany(del);
   }
 
   // ---------------------------------------------------------------- hooks
@@ -236,39 +316,39 @@ export class ClaudeCodeAdapter implements CollectorQueries {
         const st = await fh.stat();
         if (!st.isFile() || offset >= st.size) return null;
         const start = offset > 0 ? offset - 1 : 0; // include the previous byte to prove a line start
-        const len = Math.min(DETAIL_MAX + (offset - start), st.size - start);
-        const buf = Buffer.alloc(len);
-        let got = 0;
-        while (got < len) {
-          const { bytesRead } = await fh.read(buf, got, len - got, start + got);
-          if (bytesRead === 0) break;
-          got += bytesRead;
-        }
+        const buf = await readAt(fh, start, Math.min(DETAIL_MAX + DETAIL_MARGIN + (offset - start), st.size - start));
         if (offset > 0 && buf[0] !== 0x0a) return null;
-        let body = buf.subarray(offset - start, got);
+        let body = buf.subarray(offset - start);
         const nl = body.indexOf(0x0a);
         if (nl !== -1) body = body.subarray(0, nl);
-        else { let end = body.length; while (end > 0 && (body[end - 1] & 0xc0) === 0x80) end--; if (end > 0 && body[end - 1] >= 0xc0) end--; body = body.subarray(0, end); }
         let text = body.toString('utf8');
         if (text.endsWith('\r')) text = text.slice(0, -1);
-        return redact(text);
+        // Redact first (a secret crossing the cap is still matched whole), then cap at 64 KiB.
+        return utf8Prefix(Buffer.from(redact(text), 'utf8'), DETAIL_MAX).toString('utf8');
       } finally { await fh.close(); }
     } catch { return null; }
   }
 
   // ---------------------------------------------------------------- backfill & reconcile
 
+  // Tail cursors and summaries are persisted only when the whole backfill completed (a stop or crash midway
+  // re-reads from the last persisted state; the store dedups). Data records are pushed as they are read.
   async #backfill(): Promise<void> {
     this.#backfilling = true;
     try {
       await this.#refreshRegistry();
       for (const id of this.#live) this.#acc(id);
-      const files = await this.#listTranscripts();
-      for (const f of files) {
+      const deferred: string[] = [];
+      for (const f of await this.#listTranscripts()) {
         if (this.#stopped) return;
-        await this.#processFile(f);
+        if (!(await this.#processFile(f))) deferred.push(f);
       }
-      await this.#refreshTasks();
+      // Subagent files without a mapping wait until every main transcript was read, then fall back.
+      for (const f of deferred) {
+        if (this.#stopped) return;
+        await this.#processFile(f, true);
+      }
+      try { for (const tf of await listTaskFiles(this.#paths.tempRoot)) this.#noteTask(tf); } catch { /* temp unreadable */ }
       for (const acc of this.#sessions.values()) {
         if (!this.#registry.has(acc.id)) this.#applyStatus(acc, { source: 'registry', status: null, alive: false, at: this.#now() });
         for (const j of acc.openJobs) this.#jobRefresh.add(j);
@@ -276,35 +356,51 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     } finally {
       this.#backfilling = false;
     }
+    if (this.#stopped) return;
     await this.#flush();
+    this.#backfillDone = true;
   }
 
   async #reconcile(): Promise<void> {
     if (this.#stopped) return;
+    this.#generation++;
+    if (!this.#backfillDone) { await this.#backfill(); return; } // an earlier backfill failed midway: resume it
     this.#ensureWatchers();
     await this.#refreshRegistry();
-    // Stat transcripts of live sessions (catches missed watch events and new files).
     const liveIds = [...this.#registry.keys()].filter((id) => this.#alive.get(id) === true);
-    if (liveIds.length) {
-      let dirs: string[] = [];
-      try {
-        dirs = (await fsp.readdir(this.#paths.projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name);
-      } catch { /* missing */ }
-      for (const sid of liveIds) {
-        if (sid.includes('/') || sid.includes('\\') || sid.includes('..')) continue;
-        for (const d of dirs) {
-          const dir = path.join(this.#paths.projectsDir, d);
-          await this.#processFile(path.join(dir, `${sid}.jsonl`));
-          let subs: string[] = [];
-          try { subs = await fsp.readdir(path.join(dir, sid, 'subagents')); } catch { continue; }
-          for (const n of subs) if (/^agent-[\w-]+\.jsonl$/.test(n)) await this.#processFile(path.join(dir, sid, 'subagents', n));
-        }
+    // Stat the known transcripts of live sessions (catches missed watch events). Discovery: a live session
+    // without a known main file is looked up by name; subagent dirs of known main files are listed.
+    let projectDirs: string[] | null = null;
+    for (const sid of liveIds) {
+      if (sid.includes('/') || sid.includes('\\') || sid.includes('..')) continue;
+      const files = this.#sessFiles.get(sid) ?? new Set<string>();
+      let mains = [...files].filter((f) => this.#classify(f)?.kind === 'main');
+      if (!mains.length) {
+        projectDirs ??= await this.#subdirs(this.#paths.projectsDir);
+        mains = projectDirs.map((d) => path.join(this.#paths.projectsDir, d, `${sid}.jsonl`)).filter((f) => fs.existsSync(f));
       }
+      const candidates = new Set([...files, ...mains]);
+      for (const m of mains) {
+        const subDir = path.join(path.dirname(m), sid, 'subagents');
+        let names: string[] = [];
+        try { names = await fsp.readdir(subDir); } catch { /* none */ }
+        for (const n of names) if (/^agent-[\w-]+\.jsonl$/.test(n)) candidates.add(path.join(subDir, n));
+      }
+      for (const f of candidates) await this.#processFile(f);
     }
-    await this.#refreshTasks();
-    for (const acc of this.#sessions.values()) for (const j of acc.openJobs) this.#jobRefresh.add(j);
+    for (const f of [...this.#retry]) { this.#retry.delete(f); await this.#processFile(f); }
+    for (const [f, gen] of [...this.#deferred]) {
+      if (gen < this.#generation) { this.#deferred.delete(f); await this.#processFile(f, true); }
+    }
+    await this.#refreshTasksFor(liveIds);
+    for (const sid of liveIds) for (const j of this.#sessions.get(sid)?.openJobs ?? []) this.#jobRefresh.add(j);
     this.#prune();
     await this.#flush();
+  }
+
+  async #subdirs(dir: string): Promise<string[]> {
+    try { return (await fsp.readdir(dir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name); }
+    catch { return []; }
   }
 
   #prune(): void {
@@ -322,11 +418,8 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     const add = async (file: string) => {
       try { const st = await fsp.stat(file); if (st.isFile()) found.push({ file, mtimeMs: st.mtimeMs }); } catch { /* vanished */ }
     };
-    let dirs: fs.Dirent[] = [];
-    try { dirs = await fsp.readdir(root, { withFileTypes: true }); } catch { return []; }
-    for (const d of dirs) {
-      if (!d.isDirectory()) continue;
-      const dir = path.join(root, d.name);
+    for (const d of await this.#subdirs(root)) {
+      const dir = path.join(root, d);
       let entries: fs.Dirent[] = [];
       try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
       for (const e of entries) {
@@ -344,8 +437,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   // ---------------------------------------------------------------- registry
 
   async #refreshRegistry(): Promise<void> {
-    let entries: RegistryEntry[];
-    try { entries = await readRegistry(this.#paths.sessionsDir); } catch { return; }
+    const entries = await readRegistry(this.#paths.sessionsDir);
     const at = this.#now();
     const byId = new Map<string, { e: RegistryEntry; alive: boolean }>();
     for (const e of entries) {
@@ -380,7 +472,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (this.#alive.get(id) !== alive) for (const j of acc.openJobs) this.#jobRefresh.add(j);
       this.#registry.set(id, e);
       this.#alive.set(id, alive);
-      this.#applyStatus(acc, { source: 'registry', status: e.status, alive, at });
+      this.#applyStatus(acc, { source: 'registry', status: e.status, alive, at, waitingFor: e.waitingFor, updatedAt: e.statusUpdatedAt });
     }
   }
 
@@ -389,14 +481,9 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #acc(id: string): SessAcc {
     let acc = this.#sessions.get(id);
     if (acc) return acc;
-    const raw = this.#cursors.get(`claude:session:${id}`);
-    if (raw) {
-      try {
-        const p = JSON.parse(raw) as SessAcc;
-        if (p && p.id === id && p.st && p.tx && Array.isArray(p.openJobs)) acc = p;
-      } catch { /* corrupt: rebuild */ }
-    }
-    if (acc) {
+    const p = parseJson(this.#cursors.get(K.session + id)) as SessAcc | null;
+    if (p && p.id === id && isObj(p.st) && isObj(p.tx) && Array.isArray(p.openJobs)) {
+      acc = p;
       this.#sessEmitted.set(id, JSON.stringify(this.#build(acc)));
     } else {
       acc = { id, name: null, pid: null, lastPid: null, startedAt: null, lastActivityAt: null, endedAt: null, model: null,
@@ -453,51 +540,97 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     let c = this.#files.get(abs);
     if (c) return c;
     c = { offset: 0, size: 0 };
-    const raw = this.#cursors.get(`claude:tail:${abs}`);
-    if (raw) {
-      try {
-        const p = JSON.parse(raw) as FileCursor;
-        if (p && Number.isSafeInteger(p.offset) && p.offset >= 0) c = p;
-      } catch { /* corrupt: re-read from the start (store dedups) */ }
-    }
+    const p = parseJson(this.#cursors.get(K.tail + abs)) as FileCursor | null;
+    if (p && Number.isSafeInteger(p.offset) && p.offset >= 0) c = p; // corrupt: re-read from the start (store dedups)
     this.#files.set(abs, c);
+    if (c.sid) this.#noteFile(c.sid, abs);
     return c;
   }
 
-  async #processFile(abs: string): Promise<void> {
+  #noteFile(sid: string, abs: string): void {
+    let s = this.#sessFiles.get(sid);
+    if (!s) { s = new Set(); this.#sessFiles.set(sid, s); }
+    s.add(abs);
+  }
+
+  // Returns false when a subagent file was deferred because its Agent tool_use id is not known yet.
+  async #processFile(abs: string, allowFallback = false): Promise<boolean> {
     const kind = this.#classify(abs);
-    if (!kind) return;
+    if (!kind) return true;
+    try {
+      return await this.#readFile(abs, kind, allowFallback);
+    } catch (err) {
+      this.#retry.add(abs);
+      throw err;
+    }
+  }
+
+  async #readFile(abs: string, kind: FileKind, allowFallback: boolean): Promise<boolean> {
     let st: fs.Stats;
-    try { st = await fsp.stat(abs); } catch { return; }
-    if (!st.isFile()) return;
+    try { st = await fsp.stat(abs); } catch { return true; }
+    if (!st.isFile()) return true;
     let cur = this.#cursor(abs);
     const ino = st.ino || undefined;
     const sameFile = cur.ino === undefined || ino === undefined || cur.ino === ino;
-    if (sameFile && st.size === cur.size && cur.offset >= st.size) return; // nothing new
+    if (sameFile && st.size === cur.size && cur.offset >= st.size && cur.mtimeMs === st.mtimeMs) return true;
+    // Truncated and regrown past the old offset (same inode): the head no longer matches, start over.
+    if (cur.offset > 0 && cur.headLen && cur.head && (await headHash(abs, cur.headLen)) !== cur.head) {
+      cur = { offset: 0, size: 0 };
+    }
+
+    let jobId: string | null = null;
+    if (kind.kind === 'sub') {
+      const resolved = cur.job ?? (await this.#subagentJobId(abs, kind.agentId));
+      if (!resolved) {
+        if (!allowFallback) {
+          if (!this.#deferred.has(abs)) this.#deferred.set(abs, this.#generation);
+          return false;
+        }
+        jobId = `agent-${kind.agentId}`;
+      } else {
+        jobId = resolved;
+      }
+      this.#deferred.delete(abs);
+    }
 
     for (;;) {
-      if (this.#stopped && !this.#backfilling) return;
-      let r: Awaited<ReturnType<typeof readNewLines>>;
-      try { r = await readNewLines(abs, cur); } catch { return; }
-      const restarted = r.state.offset < cur.offset || (cur.ino !== undefined && r.state.ino !== undefined && r.state.ino !== cur.ino);
+      if (this.#stopped) return true;
+      const r = await readNewLines(abs, cur);
+      const restarted = r.state.offset < cur.offset || cur.offset === 0
+        || (cur.ino !== undefined && r.state.ino !== undefined && r.state.ino !== cur.ino);
       let sid = restarted ? undefined : cur.sid;
       let lastTs = restarted ? undefined : cur.lastTs;
       if (!sid) sid = this.#findSessionId(r.lines) ?? this.#fallbackSessionId(abs, kind);
-      if (r.lines.length) lastTs = await this.#handleLines(abs, kind, sid, r.lines, lastTs ?? st.mtimeMs);
-      cur = { ...r.state, sid, ...(lastTs !== undefined ? { lastTs } : {}) };
+      this.#noteFile(sid, abs);
+      if (r.lines.length) lastTs = await this.#handleLines(abs, kind, sid, jobId, r.lines, lastTs ?? st.mtimeMs);
+      const next: FileCursor = { ...r.state, sid, mtimeMs: st.mtimeMs };
+      if (lastTs !== undefined) next.lastTs = lastTs;
+      if (jobId) next.job = jobId;
+      const headLen = Math.min(HEAD_BYTES, next.offset);
+      if (!restarted && cur.headLen === headLen && cur.head) { next.headLen = headLen; next.head = cur.head; }
+      else if (headLen > 0) { const h = await headHash(abs, headLen); if (h) { next.headLen = headLen; next.head = h; } }
+      cur = next;
       this.#files.set(abs, cur);
-      this.#writes.set(`claude:tail:${abs}`, JSON.stringify(cur));
+      this.#writes.set(K.tail + abs, JSON.stringify(cur));
       await this.#flush();
-      if (!r.more) return;
+      if (!r.more) break;
+    }
+    if (kind.kind === 'main') await this.#processMappedDeferred();
+    return true;
+  }
+
+  // Deferred subagent files whose mapping became known (from a main transcript or a meta file).
+  async #processMappedDeferred(): Promise<void> {
+    for (const f of [...this.#deferred.keys()]) {
+      const k = this.#classify(f);
+      if (k?.kind === 'sub' && this.#agentOf(k.agentId)) { this.#deferred.delete(f); await this.#processFile(f); }
     }
   }
 
   #findSessionId(lines: { text: string }[]): string | undefined {
     for (const l of lines) {
-      try {
-        const o = JSON.parse(l.text) as unknown;
-        if (isObj(o) && typeof o.sessionId === 'string' && o.sessionId && o.sessionId.length <= MAX_ID) return o.sessionId;
-      } catch { /* not json */ }
+      const o = parseJson(l.text);
+      if (isObj(o) && typeof o.sessionId === 'string' && o.sessionId && o.sessionId.length <= MAX_ID) return o.sessionId;
     }
     return undefined;
   }
@@ -507,11 +640,11 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     return kind.kind === 'main' ? path.basename(abs, '.jsonl') : path.basename(path.dirname(path.dirname(abs)));
   }
 
-  async #handleLines(abs: string, kind: FileKind, sid: string, lines: { text: string; offset: number }[], fallbackTs: number): Promise<number> {
+  async #handleLines(abs: string, kind: FileKind, sid: string, jobId: string | null,
+    lines: { text: string; offset: number }[], fallbackTs: number): Promise<number> {
     const acc = this.#acc(sid);
     const t = this.#transientOf(sid);
-    let jobId: string | null = null;
-    if (kind.kind === 'sub') jobId = await this.#subagentJobId(abs, kind.agentId, sid);
+    if (kind.kind === 'sub' && jobId) this.#attachMeta(jobId, path.join(path.dirname(abs), `agent-${kind.agentId}.meta.json`), sid);
     const ctx = { sessionId: sid, jobId, sourceRef: abs, toolStarts: t.toolStarts, backgroundCommands: t.bg };
     let lastTs = fallbackTs;
     let newest: number | undefined;
@@ -562,7 +695,8 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       this.#upsertJob({ id: jobId, sessionId: sid, kind: 'subagent', description: null, status: 'running', exitCode: null,
         startedAt: firstTs, endedAt: null, outputRef: null });
     }
-    if (kind.kind === 'main' && parsedAny) {
+    // R18d: transcript status input only for live reads (history says nothing about the current state).
+    if (kind.kind === 'main' && parsedAny && !this.#backfilling) {
       this.#applyStatus(acc, { source: 'transcript', pendingToolUseIds: t.pending.size,
         lastActivityAt: acc.lastActivityAt ?? 0, at: this.#now(), ...(newest !== undefined ? { activityAt: newest } : {}) });
     }
@@ -571,18 +705,18 @@ export class ClaudeCodeAdapter implements CollectorQueries {
 
   // Main transcript tool_result lines carry toolUseResult.agentId for the Agent tool_use they answer.
   #learnAgent(text: string, sid: string): void {
-    let o: unknown;
-    try { o = JSON.parse(text); } catch { return; }
+    const o = parseJson(text);
     if (!isObj(o) || !isObj(o.toolUseResult) || !isObj(o.message) || !Array.isArray(o.message.content)) return;
     const agentId = o.toolUseResult.agentId;
     if (typeof agentId !== 'string' || !/^[\w-]{1,100}$/.test(agentId)) return;
     const block = o.message.content.find((b: unknown) => isObj(b) && b.type === 'tool_result' && typeof b.tool_use_id === 'string') as Obj | undefined;
     if (!block) return;
     const toolUseId = block.tool_use_id as string;
+    if (toolUseId.length > MAX_ID) return;
     this.#setAgent(agentId, toolUseId);
     if (o.toolUseResult.status === 'completed') {
       const ts = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
-      const blob = this.#jobs.get(toolUseId) ?? this.#loadJob(toolUseId);
+      const blob = this.#job(toolUseId);
       if (blob && blob.job.sessionId === sid) {
         blob.syncDoneAt = Number.isNaN(ts) ? this.#now() : ts;
         this.#jobRefresh.add(toolUseId);
@@ -593,43 +727,40 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #setAgent(agentId: string, toolUseId: string): void {
     if (this.#agentOf(agentId) === toolUseId) return;
     this.#agents.set(agentId, toolUseId);
-    this.#writes.set(`claude:agent:${agentId}`, toolUseId);
+    this.#writes.set(K.agent + agentId, toolUseId);
   }
 
   #agentOf(agentId: string): string | null {
     if (this.#agents.has(agentId)) return this.#agents.get(agentId)!;
-    const v = this.#cursors.get(`claude:agent:${agentId}`);
+    const v = this.#cursors.get(K.agent + agentId);
     this.#agents.set(agentId, v);
     return v;
   }
 
-  async #subagentJobId(abs: string, agentId: string, sid: string): Promise<string> {
-    const metaPath = path.join(path.dirname(abs), `agent-${agentId}.meta.json`);
-    let toolUseId = this.#agentOf(agentId);
-    if (!toolUseId) {
-      const meta = await this.#readMeta(metaPath);
-      if (meta?.toolUseId) { toolUseId = meta.toolUseId; this.#setAgent(agentId, toolUseId); }
-    }
-    const jobId = toolUseId ?? `agent-${agentId}`;
-    this.#attachMeta(jobId, metaPath, sid);
-    return jobId;
+  // Agent tool_use id for a subagent file: known mapping, else the sibling meta file. null = not known yet.
+  async #subagentJobId(abs: string, agentId: string): Promise<string | null> {
+    const known = this.#agentOf(agentId);
+    if (known) return known;
+    const meta = await this.#readMeta(path.join(path.dirname(abs), `agent-${agentId}.meta.json`));
+    if (!meta?.toolUseId) return null;
+    this.#setAgent(agentId, meta.toolUseId);
+    return meta.toolUseId;
   }
 
   #attachMeta(jobId: string, metaPath: string, sid: string): void {
-    const blob = this.#jobs.get(jobId) ?? this.#loadJob(jobId);
+    const blob = this.#job(jobId);
     if (blob) {
       if (blob.metaPath !== metaPath && blob.job.sessionId === sid) { blob.metaPath = metaPath; this.#jobRefresh.add(jobId); }
     } else {
       this.#pendingMeta.set(jobId, metaPath);
     }
   }
-  #pendingMeta = new Map<string, string>(); // job id -> meta path, for jobs not yet seen
 
   async #readMeta(file: string): Promise<{ toolUseId: string | null; finished: boolean; mtimeMs: number } | null> {
     try {
       const st = await fsp.stat(file);
       if (!st.isFile() || st.size > META_MAX) return null;
-      const o = JSON.parse(await fsp.readFile(file, 'utf8')) as unknown;
+      const o = parseJson(await fsp.readFile(file, 'utf8'));
       if (!isObj(o)) return null;
       const id = typeof o.toolUseId === 'string' && o.toolUseId.length <= MAX_ID ? o.toolUseId : null;
       return { toolUseId: id, finished: o.finished === true, mtimeMs: st.mtimeMs };
@@ -646,29 +777,27 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (meta.toolUseId) this.#setAgent(m[1], meta.toolUseId);
     for (const id of [meta.toolUseId, `agent-${m[1]}`]) {
       if (!id) continue;
-      const blob = this.#jobs.get(id) ?? this.#loadJob(id);
+      const blob = this.#job(id);
       if (!blob) { this.#pendingMeta.set(id, abs); continue; }
       blob.metaPath = abs;
       this.#jobRefresh.add(id);
     }
+    await this.#processMappedDeferred();
   }
 
   // ---------------------------------------------------------------- jobs
 
-  #loadJob(id: string): JobBlob | undefined {
-    const raw = this.#cursors.get(`claude:job:${id}`);
-    if (!raw) return undefined;
-    try {
-      const b = JSON.parse(raw) as JobBlob;
-      if (!b || !isObj(b.job) || b.job.id !== id) return undefined;
-      this.#jobs.set(id, b);
-      this.#jobEmitted.set(id, JSON.stringify(b.job));
-      this.#jobWritten.set(id, raw);
-      return b;
-    } catch { return undefined; }
+  #job(id: string): JobBlob | undefined {
+    const mem = this.#jobs.get(id);
+    if (mem) return mem;
+    const raw = this.#cursors.get(K.job + id);
+    const b = parseJson(raw) as JobBlob | null;
+    if (!raw || !b || !isObj(b.job) || b.job.id !== id) return undefined;
+    this.#jobs.set(id, b);
+    this.#jobEmitted.set(id, JSON.stringify(b.job));
+    this.#jobWritten.set(id, raw);
+    return b;
   }
-
-  #job(id: string): JobBlob | undefined { return this.#jobs.get(id) ?? this.#loadJob(id); }
 
   #upsertJob(inc: Job): void {
     const ex = this.#job(inc.id);
@@ -683,13 +812,30 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     this.#jobRefresh.add(inc.id);
   }
 
-  async #refreshTasks(): Promise<void> {
-    let list: TaskFile[];
-    try { list = await listTaskFiles(this.#paths.tempRoot); } catch { return; }
-    for (const tf of list) {
-      const prev = this.#tasks.get(tf.taskId);
-      this.#tasks.set(tf.taskId, tf);
-      if (!prev || prev.mtimeMs !== tf.mtimeMs) if (this.#job(tf.taskId)) this.#jobRefresh.add(tf.taskId);
+  #noteTask(tf: TaskFile): void {
+    const prev = this.#tasks.get(tf.taskId);
+    this.#tasks.set(tf.taskId, tf);
+    if ((!prev || prev.mtimeMs !== tf.mtimeMs) && this.#job(tf.taskId)) this.#jobRefresh.add(tf.taskId);
+  }
+
+  // Task files of the given sessions only: <tempRoot>/<hash>/<sessionId>/tasks/*.output.
+  async #refreshTasksFor(sids: string[]): Promise<void> {
+    if (!sids.length) return;
+    for (const hash of await this.#subdirs(this.#paths.tempRoot)) {
+      for (const sid of sids) {
+        if (sid.includes('/') || sid.includes('\\') || sid.includes('..')) continue;
+        const dir = path.join(this.#paths.tempRoot, hash, sid, 'tasks');
+        let names: string[];
+        try { names = await fsp.readdir(dir); } catch { continue; }
+        for (const n of names) {
+          if (!n.endsWith('.output')) continue;
+          const file = path.join(dir, n);
+          try {
+            const st = await fsp.lstat(file);
+            if (st.isFile()) this.#noteTask({ taskId: n.slice(0, -'.output'.length), sessionId: sid, file, mtimeMs: st.mtimeMs });
+          } catch { /* vanished */ }
+        }
+      }
     }
   }
 
@@ -700,9 +846,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     let st: fs.Stats;
     try { st = await fsp.lstat(abs); } catch { return; }
     if (!st.isFile()) return;
-    const taskId = parts[3].slice(0, -'.output'.length);
-    this.#tasks.set(taskId, { taskId, sessionId: parts[1], file: abs, mtimeMs: st.mtimeMs });
-    if (this.#job(taskId)) this.#jobRefresh.add(taskId);
+    this.#noteTask({ taskId: parts[3].slice(0, -'.output'.length), sessionId: parts[1], file: abs, mtimeMs: st.mtimeMs });
   }
 
   async #refreshJob(id: string): Promise<void> {
@@ -755,15 +899,16 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     }
     const blobJson = JSON.stringify(blob);
     if (this.#jobWritten.get(id) !== blobJson) {
-      this.#writes.set(`claude:job:${id}`, blobJson);
+      this.#writes.set(K.job + id, blobJson);
       this.#jobWritten.set(id, blobJson);
     }
   }
 
   // ---------------------------------------------------------------- emission
 
-  // Pushes buffered records in batches of <= 500, then persists cursors/summaries (after the push, so a crash
-  // re-reads rather than skips). During backfill only data records go out; sessions/jobs settle at the end.
+  // Pushes buffered records in batches of <= 500, then writes cursors/summaries in one atomic setMany (after the
+  // push, so a crash re-reads rather than skips). A failing push or write keeps everything not yet delivered
+  // for the next flush. During backfill only data records go out; the rest settles when backfill completes.
   async #flush(): Promise<void> {
     if (!this.#backfilling) {
       const ids = [...this.#jobRefresh];
@@ -778,20 +923,41 @@ export class ClaudeCodeAdapter implements CollectorQueries {
           this.#out.push({ kind: 'session', value: s });
           this.#sessEmitted.set(id, json);
         }
-        this.#writes.set(`claude:session:${id}`, JSON.stringify(acc));
+        this.#writes.set(K.session + id, JSON.stringify(acc));
         if (s.status === 'ended') this.#live.delete(id); else this.#live.add(id);
       }
       this.#dirty.clear();
       const live = JSON.stringify([...this.#live].sort());
-      if (live !== this.#liveWritten) { this.#writes.set('claude:live', live); this.#liveWritten = live; }
+      if (live !== this.#liveWritten) { this.#writes.set(K.live, live); this.#liveWritten = live; }
     }
     const sink = this.#sink;
     if (!sink) return;
-    const out = this.#out;
-    this.#out = [];
-    for (let i = 0; i < out.length; i += BATCH) sink.push(out.slice(i, i + BATCH));
-    const writes = this.#writes;
-    this.#writes = new Map();
-    for (const [k, v] of writes) this.#cursors.set(k, v);
+    while (this.#out.length) {
+      sink.push(this.#out.slice(0, BATCH)); // throws: the undelivered rest stays in #out
+      this.#out.splice(0, BATCH);
+    }
+    if (this.#backfilling || !this.#writes.size) return;
+    this.#cursors.setMany([...this.#writes]);
+    this.#writes.clear();
+    this.#evict();
+  }
+
+  // Drops settled state (persisted above) from memory; it is reloaded from the cursor store when touched again.
+  #evict(): void {
+    for (const [id, acc] of this.#sessions) {
+      if (acc.st.status !== 'ended' || this.#dirty.has(id) || this.#registry.has(id) || acc.openJobs.length) continue;
+      this.#sessions.delete(id);
+      this.#sessEmitted.delete(id);
+      this.#transient.delete(id);
+      for (const f of this.#sessFiles.get(id) ?? []) if (!this.#retry.has(f) && !this.#deferred.has(f)) this.#files.delete(f);
+      this.#sessFiles.delete(id);
+    }
+    for (const [id, b] of this.#jobs) {
+      if (b.job.status === 'running' || this.#jobRefresh.has(id)) continue;
+      this.#jobs.delete(id);
+      this.#jobEmitted.delete(id);
+      this.#jobWritten.delete(id);
+      this.#jobAux.delete(id);
+    }
   }
 }

@@ -18,6 +18,13 @@ class MemCursors implements CursorStore {
   m = new Map<string, string>();
   get(k: string): string | null { return this.m.get(k) ?? null; }
   set(k: string, v: string): void { this.m.set(k, v); }
+  delete(k: string): void { this.m.delete(k); }
+  failNext = 0; // makes the next setMany calls throw (nothing written)
+  setMany(entries: [string, string | null][]): void {
+    if (this.failNext > 0) { this.failNext--; throw new Error('cursor store down'); }
+    for (const [k, v] of entries) { if (v === null) this.m.delete(k); else this.m.set(k, v); }
+  }
+  list(prefix: string): [string, string][] { return [...this.m].filter(([k]) => k.startsWith(prefix)).sort(); }
 }
 
 interface Values { session: Session; job: Job; usage: Usage; event: TimelineEvent }
@@ -51,9 +58,9 @@ async function withEnv(fn: (e: Env) => Promise<void>): Promise<void> {
   }
 }
 
-function adapter(e: Env, reconcileMs = 60_000): ClaudeCodeAdapter {
+function adapter(e: Env, reconcileMs = 60_000, onError?: (err: unknown) => void): ClaudeCodeAdapter {
   return new ClaudeCodeAdapter({ paths: e.paths, cursors: e.cursors, now: () => e.now.t, reconcileMs,
-    isAlive: (pid) => e.alive.has(pid) });
+    isAlive: (pid) => e.alive.has(pid), onError });
 }
 
 async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
@@ -344,4 +351,162 @@ test('tolerates missing directories and picks them up later', async () => {
       assert.equal(s.session('late-1')!.status, 'working');
     }, 50);
   });
+});
+
+const ALL_USAGE = ['msg_1', 'msg_2', 'msg_3', 'msg_a1', 'msg_a2', 'msg_s1', 'msg_s2'];
+const ALL_JOBS = ['ok', 'fail', 'running', 'toolu_agent1', 'agent-ffff0000'];
+
+test('stop during backfill loses nothing: a restart emits every session and job', async () => {
+  await withEnv(async (e) => {
+    const a1 = adapter(e);
+    const s1 = new Sink();
+    let stopping: Promise<void> | null = null;
+    await a1.start({ push(r) { s1.push(r); stopping ??= a1.stop(); } });
+    await stopping;
+    assert.equal(s1.of('session').length, 0, 'stopped before sessions settled');
+    const s2 = new Sink();
+    const a2 = adapter(e);
+    await a2.start(s2);
+    await a2.stop();
+    for (const id of [A, B, 'sess-0001']) assert.ok(s2.session(id), id);
+    for (const id of ALL_JOBS) assert.ok(s2.job(id), id);
+    for (const id of ALL_USAGE) assert.ok(s2.usage(id), id);
+  });
+});
+
+test('a failing sink push is reported and retried without loss', async () => {
+  await withEnv(async (e) => {
+    const errors: unknown[] = [];
+    const s = new Sink();
+    let fail = 1;
+    const a = adapter(e, 50, (err) => errors.push(err));
+    await a.start({ push(r) { if (fail-- > 0) throw new Error('sink down'); s.push(r); } });
+    try {
+      await waitFor(() => ALL_JOBS.every((id) => s.job(id)) && [A, B, 'sess-0001'].every((id) => s.session(id)), 3000);
+      for (const id of ALL_USAGE) assert.ok(s.usage(id), id);
+      assert.equal(s.session(A)!.status, 'working');
+      assert.equal(s.session('sess-0001')!.status, 'ended');
+    } finally { await a.stop(); }
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0]), /sink down/);
+  });
+});
+
+test('a failing cursor write is retried; nothing is persisted half-way', async () => {
+  await withEnv(async (e) => {
+    e.cursors.failNext = 1;
+    await running(e, async () => {
+      assert.equal(e.cursors.get(`claude:tail:${mainFile(e)}`), null, 'the failed batch wrote nothing');
+      await waitFor(() => e.cursors.get(`claude:tail:${mainFile(e)}`) !== null, 3000);
+    }, 50);
+    const second = new Sink();
+    const a2 = adapter(e);
+    await a2.start(second);
+    await a2.stop();
+    assert.equal(second.of('usage').length, 0);
+  });
+});
+
+test('R18: registry waiting with waitingFor shows waiting_for_user', async () => {
+  await withEnv(async (e) => {
+    e.alive.add(222);
+    await running(e, async (_a, s) => {
+      const b = s.session(B)!;
+      assert.deepEqual([b.status, b.statusSource, b.waitingReason], ['waiting_for_user', 'inferred', 'permission prompt']);
+    });
+  });
+});
+
+test('R18d: backfill feeds no transcript status input (no stale waiting/working from history)', async () => {
+  await withEnv(async (e) => {
+    // the registry says waiting; history (no pending tool uses) must not clear it
+    await fs.writeFile(path.join(e.paths.sessionsDir, '111.json'), JSON.stringify({ pid: 111, sessionId: A, kind: 'interactive',
+      status: 'waiting', waitingFor: 'input needed' }));
+    await running(e, async (_a, s) => {
+      assert.deepEqual([s.session(A)!.status, s.session(A)!.waitingReason], ['waiting_for_user', 'input needed']);
+    });
+  });
+});
+
+test('readEventDetail redacts before truncating a long line', async () => {
+  await withEnv((e) => running(e, async (a) => {
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'long.jsonl');
+    const prefix = '{"type":"user","message":{"role":"user","content":"';
+    const pad = 'a '.repeat(Math.floor((64 * 1024 - prefix.length - 12) / 2));
+    await fs.writeFile(file, `${prefix}${pad}ghp_${'Z'.repeat(40)} tail"}}\n`);
+    const text = await a.readEventDetail(`${file}#0`);
+    assert.ok(text);
+    assert.ok(Buffer.byteLength(text!) <= 64 * 1024);
+    assert.doesNotMatch(text!, /ghp_/);
+  }));
+});
+
+test('startup GC drops cursors of vanished files and summaries of sessions ended over 30 days ago', async () => {
+  await withEnv(async (e) => {
+    const old = NOW - 40 * 24 * 3600 * 1000;
+    const c = e.cursors;
+    c.set(`claude:tail:${path.join(e.paths.projectsDir, 'gone', 'gone.jsonl')}`, '{"offset":5,"size":5}');
+    c.set('claude:session:old-1', JSON.stringify({ id: 'old-1', st: { status: 'ended' }, tx: {}, openJobs: [], endedAt: old }));
+    c.set('claude:job:old-job', JSON.stringify({ job: { id: 'old-job', sessionId: 'old-1', status: 'succeeded' } }));
+    c.set('claude:agent:old-agent', 'old-job');
+    c.set('claude:session:recent-1', JSON.stringify({ id: 'recent-1', st: { status: 'ended' }, tx: {}, openJobs: [], endedAt: NOW - 1000 }));
+    c.set('claude:live', JSON.stringify(['old-1']));
+    await running(e, async () => {});
+    assert.deepEqual(c.list('claude:tail:').filter(([k]) => k.includes('gone')), []);
+    assert.equal(c.get('claude:session:old-1'), null);
+    assert.equal(c.get('claude:job:old-job'), null);
+    assert.equal(c.get('claude:agent:old-agent'), null);
+    assert.ok(c.get('claude:session:recent-1'));
+    assert.ok(!JSON.parse(c.get('claude:live')!).includes('old-1'));
+  });
+});
+
+test('a transcript truncated and regrown past the old offset is re-read from the start', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    const size = (await fs.stat(mainFile(e))).size;
+    const line = JSON.stringify({ type: 'assistant', timestamp: '2026-11-28T04:40:00.000Z', sessionId: A,
+      message: { id: 'msg_regrown', model: 'claude-demo-2', role: 'assistant', content: [{ type: 'text', text: 'new file' }],
+        usage: { input_tokens: 1, output_tokens: 1 } } });
+    const filler = JSON.stringify({ type: 'progress', pad: 'p'.repeat(size) });
+    await fs.writeFile(mainFile(e), `${line}\n${filler}\n`);
+    await waitFor(() => s.usage('msg_regrown') !== undefined, 2000);
+  }, 100));
+});
+
+test('an ended session is reloaded from its summary when touched again', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    const before = s.session('sess-0001')!;
+    const file = path.join(e.paths.projectsDir, 'C--demo-app', 'sess-0001.jsonl');
+    await fs.appendFile(file, JSON.stringify({ type: 'user', timestamp: '2026-01-01T11:00:00.000Z', sessionId: 'sess-0001',
+      message: { role: 'user', content: 'later' } }) + '\n');
+    await waitFor(() => s.session('sess-0001')!.lastActivityAt === Date.parse('2026-01-01T11:00:00.000Z'));
+    const after = s.session('sess-0001')!;
+    assert.deepEqual({ ...after, lastActivityAt: before.lastActivityAt }, before);
+  }));
+});
+
+const subDir = (e: Env) => path.join(e.paths.projectsDir, 'd--Work-space-D-n', A, 'subagents');
+const subLine = (id: string) => JSON.stringify({ type: 'assistant', timestamp: '2026-11-28T04:50:00.000Z', sessionId: A,
+  message: { id, model: 'claude-demo-3', role: 'assistant', content: [{ type: 'text', text: 'sub' }], usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n';
+
+test('a new unmapped subagent file waits for its mapping from the main transcript', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    await fs.writeFile(path.join(subDir(e), 'agent-yy88.jsonl'), subLine('msg_y'));
+    await new Promise((r) => setTimeout(r, 400)); // past the debounce: the file was seen and deferred
+    assert.equal(s.usage('msg_y'), undefined);
+    await fs.appendFile(mainFile(e), JSON.stringify({ type: 'user', timestamp: '2026-11-28T04:50:01.000Z', sessionId: A,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_yy', content: 'launched' }] },
+      toolUseResult: { status: 'async_launched', agentId: 'yy88' } }) + '\n');
+    await waitFor(() => s.usage('msg_y') !== undefined);
+    assert.equal(s.usage('msg_y')!.jobId, 'toolu_yy');
+  }));
+});
+
+test('an unmapped subagent file falls back to agent-<id> after one reconcile', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    await fs.writeFile(path.join(subDir(e), 'agent-zz99.jsonl'), subLine('msg_z'));
+    await waitFor(() => s.usage('msg_z') !== undefined, 2000);
+    assert.equal(s.usage('msg_z')!.jobId, 'agent-zz99');
+    assert.equal(s.job('agent-zz99')!.kind, 'subagent');
+  }, 100));
 });

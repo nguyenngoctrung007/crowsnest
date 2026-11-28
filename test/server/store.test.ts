@@ -50,14 +50,22 @@ test('apply returns nothing when record is identical', () => {
   s.close();
 });
 
-test('usage with same messageId is stored once', () => {
+test('usage with same messageId is stored once; token columns keep the max (R19)', () => {
   const s = Store.open(':memory:');
   s.apply([{ kind: 'session', value: session() }]);
   assert.equal(s.apply([{ kind: 'usage', value: usage() }]).length, 1);
-  assert.equal(s.apply([{ kind: 'usage', value: usage({ inputTokens: 99 }) }]).length, 0);
+  // identical or lower values: not a change
+  assert.equal(s.apply([{ kind: 'usage', value: usage() }]).length, 0);
+  assert.equal(s.apply([{ kind: 'usage', value: usage({ outputTokens: 1, timestamp: 1600 }) }]).length, 0);
+  // a later duplicate line with more output tokens raises the count and keeps the earliest timestamp
+  const changed = s.apply([{ kind: 'usage', value: usage({ outputTokens: 50, inputTokens: 0, timestamp: 1700, model: 'other', jobId: 'j9' }) }]);
+  assert.equal(changed.length, 1);
+  assert.deepEqual(changed[0]!.value, usage({ outputTokens: 50 }));
+  assert.equal(s.apply([{ kind: 'usage', value: usage({ timestamp: 1400 }) }]).length, 0, 'only the timestamp moved: stored, not reported');
   const rows = s.usageRows({ from: 0, to: 9999 });
   assert.equal(rows.length, 1);
-  assert.equal(rows[0]!.inputTokens, 1);
+  assert.deepEqual([rows[0]!.inputTokens, rows[0]!.outputTokens, rows[0]!.timestamp, rows[0]!.model, rows[0]!.jobId],
+    [1, 50, 1400, 'opus', null]);
   assert.equal(rows[0]!.workspaceId, 'c:\\Dự án\\my app');
   assert.equal(s.usageRows({ from: 2000, to: 3000 }).length, 0);
   s.close();
@@ -107,6 +115,26 @@ test('cursors round-trip', () => {
   s.setCursor('a', '10');
   s.setCursor('a', '20');
   assert.equal(s.getCursor('a'), '20');
+  s.close();
+});
+
+test('cursor batch writes, deletes and prefix listing', () => {
+  const s = Store.open(':memory:');
+  s.setCursors([['p:a', '1'], ['p:b', '2'], ['q:c', '3'], ['p%_', '4']]);
+  assert.deepEqual(s.listCursors('p:'), [['p:a', '1'], ['p:b', '2']]);
+  assert.deepEqual(s.listCursors('p%'), [['p%_', '4']], 'prefix is literal, not a LIKE pattern');
+  s.setCursors([['p:a', null], ['p:b', '22']]);
+  assert.deepEqual(s.listCursors('p:'), [['p:b', '22']]);
+  s.deleteCursor('q:c');
+  assert.equal(s.getCursor('q:c'), null);
+  s.close();
+});
+
+test('cursor batch is atomic', () => {
+  const s = Store.open(':memory:');
+  s.setCursor('k', 'old');
+  assert.throws(() => s.setCursors([['k', 'new'], [{} as unknown as string, 'x']]));
+  assert.equal(s.getCursor('k'), 'old');
   s.close();
 });
 

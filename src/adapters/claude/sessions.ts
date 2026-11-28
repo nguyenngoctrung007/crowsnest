@@ -3,7 +3,8 @@ import path from 'node:path';
 import type { SessionMode } from '../../core/model.ts';
 
 export interface RegistryEntry { pid: number; sessionId: string; cwd: string; kind: string; entrypoint: string | null;
-  name: string | null; version: string | null; startedAt: number | null; status: string | null; statusUpdatedAt: number | null }
+  name: string | null; version: string | null; startedAt: number | null; status: string | null; statusUpdatedAt: number | null;
+  waitingFor: string | null }
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -29,7 +30,7 @@ export async function readRegistry(sessionsDir: string): Promise<RegistryEntry[]
       out.push({
         pid, sessionId, cwd: str(raw.cwd) ?? '', kind: str(raw.kind) ?? '', entrypoint: str(raw.entrypoint),
         name: str(raw.name), version: str(raw.version), startedAt: num(raw.startedAt),
-        status: str(raw.status), statusUpdatedAt: num(raw.statusUpdatedAt),
+        status: str(raw.status), statusUpdatedAt: num(raw.statusUpdatedAt), waitingFor: str(raw.waitingFor),
       });
     } catch {
       continue;
