@@ -1,7 +1,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { cpSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ const tmpName = () => mkdtempSync(path.join(os.tmpdir(), 'crows nest Việt Nam 
 test('registry ignores .key files', async () => {
   const dir = tmpName();
   try {
-    cpSync(fixtures, dir, { recursive: true });
+    for (const f of readdirSync(fixtures)) copyFileSync(path.join(fixtures, f), path.join(dir, f));
     const reads: string[] = [];
     const orig = fs.readFile;
     const spy = mock.method(fs, 'readFile', (...a: Parameters<typeof orig>) => { reads.push(String(a[0])); return orig(...a); });
