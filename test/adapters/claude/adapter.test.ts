@@ -168,9 +168,11 @@ test('second start resumes from cursors and emits nothing new', async () => {
     const a2 = adapter(e);
     await a2.start(second);
     await a2.stop();
-    assert.equal(second.of('usage').length, 0);
-    assert.equal(second.of('event').length, 0);
+    // sess-0001 ended > 30 days before NOW: its summary and tail cursor are GC-ed on start, so it is re-read.
+    assert.equal(second.of('usage').filter((u) => u.sessionId !== 'sess-0001').length, 0);
+    assert.equal(second.of('event').filter((u) => u.sessionId !== 'sess-0001').length, 0);
     for (const r of second.all) {
+      if ((r.value as { sessionId?: string; id?: string }).sessionId === 'sess-0001' || (r.value as { id?: string }).id === 'sess-0001') continue;
       const prev = first.all.filter((p) => p.kind === r.kind && (p.value as { id: string }).id === (r.value as { id: string }).id).at(-1);
       assert.deepEqual(r.value, prev?.value, `${r.kind} re-emitted with a change`);
     }
@@ -403,7 +405,8 @@ test('a failing cursor write is retried; nothing is persisted half-way', async (
     const a2 = adapter(e);
     await a2.start(second);
     await a2.stop();
-    assert.equal(second.of('usage').length, 0);
+    // sess-0001 ended > 30 days before NOW: its summary and tail cursor are GC-ed on start, so it is re-read.
+    assert.equal(second.of('usage').filter((u) => u.sessionId !== 'sess-0001').length, 0);
   });
 });
 
@@ -509,4 +512,44 @@ test('an unmapped subagent file falls back to agent-<id> after one reconcile', a
     assert.equal(s.usage('msg_z')!.jobId, 'agent-zz99');
     assert.equal(s.job('agent-zz99')!.kind, 'subagent');
   }, 100));
+});
+
+test('startup GC also drops tail cursors of transcripts of GC-ed sessions', async () => {
+  await withEnv(async (e) => {
+    const old = NOW - 40 * 24 * 3600 * 1000;
+    const dir = path.join(e.paths.projectsDir, 'oldproj');
+    await fs.mkdir(path.join(dir, 'old-1', 'subagents'), { recursive: true });
+    const main = path.join(dir, 'old-1.jsonl');
+    const sub = path.join(dir, 'old-1', 'subagents', 'agent-aa.jsonl');
+    const keep = path.join(dir, 'keep-1.jsonl');
+    const line = (sid: string) => JSON.stringify({ type: 'user', timestamp: '2026-11-28T04:00:00.000Z', sessionId: sid,
+      message: { role: 'user', content: 'hi' } }) + String.fromCharCode(10);
+    await fs.writeFile(main, line('old-1'));
+    await fs.writeFile(sub, line('old-1'));
+    await fs.writeFile(keep, line('keep-1'));
+    await running(e, async () => {});
+    const c = e.cursors;
+    // mark the real cursors, then make old-1 an old ended session
+    for (const f of [main, sub, keep]) {
+      const cur = JSON.parse(c.get(`claude:tail:${f}`)!);
+      c.set(`claude:tail:${f}`, JSON.stringify({ ...cur, marker: 1 }));
+    }
+    c.set('claude:session:old-1', JSON.stringify({ id: 'old-1', st: { status: 'ended' }, tx: {}, openJobs: [], endedAt: old }));
+    await running(e, async () => {});
+    // a GC-ed tail is re-created by the re-read without the marker; a kept one is untouched
+    assert.ok(!(c.get(`claude:tail:${main}`) ?? '').includes('marker'));
+    assert.ok(!(c.get(`claude:tail:${sub}`) ?? '').includes('marker'));
+    assert.ok((c.get(`claude:tail:${keep}`) ?? '').includes('marker'));
+  });
+});
+
+test('jobs set to unknown because their session died are re-evaluated when the session is alive again', async () => {
+  await withEnv((e) => running(e, async (_a, s) => {
+    assert.equal(s.job('running')!.status, 'unknown');
+    assert.equal(s.job('running')!.sessionId, 'sess-0001');
+    e.alive.add(555);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
+      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    await waitFor(() => s.job('running')!.status === 'running', 2000);
+  }, 50));
 });
