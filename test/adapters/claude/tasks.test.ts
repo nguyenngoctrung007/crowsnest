@@ -111,3 +111,55 @@ test('output is ANSI-stripped and redacted', async () => {
     assert.ok(!r.text.includes(key));
   });
 });
+
+test('strips escape fragments and control bytes', async () => {
+  await withTmp(async root => {
+    const f = path.join(root, 'e.output');
+    const E = String.fromCharCode(27);
+    const ST = E + String.fromCharCode(92);
+    const nul = String.fromCharCode(0), bel = String.fromCharCode(7), del = String.fromCharCode(127);
+    const input = 'a' + E + '(B' + 'b' + E + '7' + 'c' + E + '8' + 'd' + E + '=' + 'e' + E + '>' + 'f' + E + '[?25l' + 'g' + E + '[2K' + 'h'
+      + E + ']8;;http://x' + ST + 'link' + E + ']8;;' + ST + 'i' + nul + 'j' + bel + 'k' + del + 'l\tm\r\nn\n';
+    await fs.writeFile(f, input);
+    const r = await readOutputTail(root, f, 10_000);
+    assert.ok(r);
+    assert.equal(r.text, 'abcdefghlinkijkl\tm\r\nn\n');
+  });
+});
+
+test('junction/symlink dir escape and prefix sibling are rejected', async () => {
+  await withTmp(async root => {
+    const tempRoot = path.join(root, 'temp');
+    const evil = path.join(root, 'temp-evil');
+    const target = path.join(root, 'target');
+    await fs.mkdir(tempRoot); await fs.mkdir(evil); await fs.mkdir(target);
+    await fs.writeFile(path.join(target, 's.output'), 'secret');
+    await fs.writeFile(path.join(evil, 'a.output'), 'secret');
+    await fs.symlink(target, path.join(tempRoot, 'jn'), 'junction');
+    assert.equal(await readOutputTail(tempRoot, path.join(tempRoot, 'jn', 's.output'), 100), null);
+    assert.equal(await readOutputTail(tempRoot, path.join(evil, 'a.output'), 100), null);
+    assert.equal(await readOutputTail(tempRoot, '../temp-evil/a.output', 100), null);
+  });
+});
+
+test('truncation does not start mid UTF-8 character', async () => {
+  await withTmp(async root => {
+    const f = path.join(root, 'u.output');
+    await fs.writeFile(f, 'é'.repeat(50));
+    const r = await readOutputTail(root, f, 7);
+    assert.ok(r);
+    assert.ok(!r.text.includes('\uFFFD'));
+    assert.equal(r.text, 'ééé');
+    await fs.writeFile(f, '€'.repeat(10) + 'x');
+    const r2 = await readOutputTail(root, f, 5);
+    assert.ok(r2 && !r2.text.includes('\uFFFD'));
+    assert.equal(r2.text, '€x');
+  });
+});
+
+test('in-root name starting with .. is allowed', async () => {
+  await withTmp(async root => {
+    await fs.writeFile(path.join(root, '..foo.output'), 'hi');
+    assert.deepEqual(await readOutputTail(root, path.join(root, '..foo.output'), 100), { text: 'hi', truncated: false });
+  });
+});

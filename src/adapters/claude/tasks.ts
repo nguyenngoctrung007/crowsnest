@@ -45,7 +45,16 @@ export function jobStatusFrom(exitCode: number | null, sessionAlive: boolean): J
   return exitCode === 0 ? 'succeeded' : 'failed';
 }
 
-const ANSI = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]/g;
+const ANSI = new RegExp(
+  [
+    '\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)', // OSC
+    '\\u001b\\[[0-?]*[ -/]*[@-~]',                         // CSI
+    '\\u001b[()*+][0-2AB]',                                // charset designation
+    '\\u001b[0-9=>78DEHMNOPVWXZ^_\\\\c]',                  // other two-byte escapes
+  ].join('|'),
+  'g');
+// Bare C0 controls except \t \n \r, plus DEL.
+const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
 function norm(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
@@ -53,7 +62,7 @@ function norm(p: string): string {
 
 function isInside(root: string, target: string): boolean {
   const rel = path.relative(norm(root), norm(target));
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
 export async function readOutputTail(tempRoot: string, file: string, maxBytes: number):
@@ -62,6 +71,7 @@ export async function readOutputTail(tempRoot: string, file: string, maxBytes: n
     const root = await fs.realpath(tempRoot);
     const real = await fs.realpath(path.resolve(tempRoot, file));
     if (!isInside(root, real)) return null;
+    if (!(await fs.lstat(real)).isFile()) return null;
     const fh = await fs.open(real, 'r');
     try {
       const st = await fh.stat();
@@ -74,7 +84,9 @@ export async function readOutputTail(tempRoot: string, file: string, maxBytes: n
         if (bytesRead === 0) break;
         got += bytesRead;
       }
-      const text = redact(buf.subarray(0, got).toString('utf8').replace(ANSI, ''));
+      let start = 0;
+      if (st.size > maxBytes) while (start < got && (buf[start] & 0xc0) === 0x80) start++;
+      const text = redact(buf.subarray(start, got).toString('utf8').replace(ANSI, '').replace(CONTROLS, ''));
       return { text, truncated: st.size > maxBytes };
     } finally { await fh.close(); }
   } catch { return null; }
