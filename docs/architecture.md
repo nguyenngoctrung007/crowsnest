@@ -100,6 +100,7 @@ Precedence rules, as implemented:
 
 | Route | Returns |
 | --- | --- |
+| `GET /api/health` | `{ app: "crowsnest", version }`; the CLI uses it to tell a running Crow's Nest from another program on the port |
 | `GET /api/overview` | Sessions (ended ones only if within the last hour), active jobs, today's usage totals, conflicts |
 | `GET /api/sessions/:id` | Session, its jobs, usage totals, burn rate |
 | `GET /api/sessions/:id/events` | Timeline page; `limit`, `before` + `beforeId` cursor, `types` filter |

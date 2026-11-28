@@ -73,6 +73,8 @@ Cách dùng:
 `;
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const packageVersion = (): string =>
+  (JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version;
 
 function openBrowser(url: string): void {
   const [cmd, args]: [string, string[]] = process.platform === 'win32' ? ['explorer.exe', [url]]
@@ -80,16 +82,28 @@ function openBrowser(url: string): void {
   try { execFile(cmd, args, () => {}).on('error', () => {}); } catch { /* ignore */ }
 }
 
-// True when a Crow's Nest answers on this port (valid Host header, JSON 200 from /api/overview).
-function isCrowsnest(port: number): Promise<boolean> {
+const HEALTH_MAX = 4096;
+
+// True when a Crow's Nest answers on this port: GET /api/health (valid Host header) returns JSON 200 with
+// app "crowsnest". Any other server, even one answering JSON 200 everywhere, is foreign.
+export function isCrowsnest(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const req = httpGet({
-      host: '127.0.0.1', port, path: '/api/overview', headers: { Host: `127.0.0.1:${port}` }, timeout: 2000,
+      host: '127.0.0.1', port, path: '/api/health', headers: { Host: `127.0.0.1:${port}` }, timeout: 2000,
     }, (res) => {
-      const ok = res.statusCode === 200 && String(res.headers['content-type'] ?? '').includes('application/json');
-      res.resume();
-      res.on('end', () => resolve(ok));
+      if (res.statusCode !== 200 || !String(res.headers['content-type'] ?? '').includes('application/json')) {
+        res.resume();
+        resolve(false);
+        return;
+      }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => { body += c; if (body.length > HEALTH_MAX) { res.destroy(); resolve(false); } });
+      res.on('end', () => {
+        try { resolve((JSON.parse(body) as { app?: unknown } | null)?.app === 'crowsnest'); } catch { resolve(false); }
+      });
       res.on('error', () => resolve(false));
+      res.on('close', () => resolve(false)); // no-op once resolved
     });
     req.on('timeout', () => req.destroy());
     req.on('error', () => resolve(false));
@@ -141,6 +155,7 @@ async function runStart(args: CliArgs): Promise<number> {
   try {
     server = await startServer({
       port: args.port, store, collector, pricing, webRoot, hookToken, tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      version: packageVersion(),
     });
   } catch (err) {
     closeStore();
@@ -298,7 +313,7 @@ export async function main(argv: string[]): Promise<number> {
   switch (args.cmd) {
     case 'help': console.log(HELP); return 0;
     case 'version':
-      console.log((JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version);
+      console.log(packageVersion());
       return 0;
     case 'hooks':
       try {
