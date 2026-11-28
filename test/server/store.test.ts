@@ -243,6 +243,12 @@ test('jobModels picks the most frequent model per job, ties to the latest', () =
   const m = s.jobModels(['j1', 'j2', 'j3', 'nope']);
   assert.deepEqual([...m].sort(), [['j1', 'sonnet'], ['j2', 'opus']]);
   assert.equal(s.jobModels([]).size, 0);
+  // full tie (count and last timestamp): alphabetical model wins, regardless of insertion order
+  s.apply([
+    { kind: 'usage', value: usage({ messageId: 't1', jobId: 'j9', model: 'zeta', timestamp: 7 }) },
+    { kind: 'usage', value: usage({ messageId: 't2', jobId: 'j9', model: 'alpha', timestamp: 7 }) },
+  ]);
+  assert.equal(s.jobModels(['j9']).get('j9'), 'alpha');
   const many = Array.from({ length: 1200 }, (_, i) => `x${i}`).concat('j1');
   assert.equal(s.jobModels(many).get('j1'), 'sonnet');
   s.close();
@@ -256,4 +262,37 @@ test('listActiveJobs returns running jobs and jobs ended since', () => {
     { kind: 'job', value: job({ id: 'unk', status: 'unknown', endedAt: null }) }]);
   assert.deepEqual(s.listActiveJobs(100).map((j) => j.id).sort(), ['new', 'run']);
   s.close();
+});
+
+test('listEvents rejects beforeId without before', () => {
+  const s = Store.open(':memory:');
+  assert.throws(() => s.listEvents('s1', { beforeId: 'e1', limit: 5 }), /beforeId requires before/);
+  s.close();
+});
+
+test('opening a version-1 database migrates it, keeping data and adding later indexes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crowsnest-mig-'));
+  const file = join(dir, 'v1.db');
+  try {
+    const raw = new DatabaseSync(file);
+    raw.exec('CREATE TABLE meta (schema_version INTEGER NOT NULL)');
+    raw.exec(MIGRATIONS[0]!);
+    raw.exec('INSERT INTO meta (schema_version) VALUES (1)');
+    raw.prepare('INSERT INTO cursors (key, value) VALUES (?, ?)').run('k', 'v');
+    raw.prepare(`INSERT INTO usage (message_id, session_id, job_id, model, timestamp, input_tokens, output_tokens,
+      cache_creation_tokens, cache_read_tokens, thinking_tokens) VALUES ('m1','s1','j1','sonnet',5,1,2,3,4,0)`).run();
+    const before = raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_usage_session','idx_usage_job')").all();
+    assert.equal(before.length, 0);
+    raw.close();
+
+    const s = Store.open(file);
+    assert.equal(s.getCursor('k'), 'v');
+    assert.equal(s.usageForSession('s1')[0]!.messageId, 'm1');
+    s.close();
+    const check = new DatabaseSync(file);
+    const names = check.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map((r) => (r as { name: string }).name);
+    assert.ok(names.includes('idx_usage_session') && names.includes('idx_usage_job'), names.join());
+    assert.equal((check.prepare('SELECT schema_version AS v FROM meta').get() as { v: number }).v, MIGRATIONS.length);
+    check.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

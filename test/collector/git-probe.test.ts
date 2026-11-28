@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { probeWorkspace, GitProbe, stripCredentials } from '../../src/collector/git-probe.ts';
@@ -154,12 +154,41 @@ test('core.fsmonitor command in repo config is not executed', async () => {
   assert.equal(existsSync(marker), false);
 });
 
-test('probe does not create index.lock', async () => {
+test('real git calls carry the lock/fsmonitor/untracked-cache hardening', async () => {
+  // The injected runner only sees per-call args (hardening is added by the real runner), so observe the real
+  // invocations through git's trace2 event log, which records argv and selected environment variables.
+  const d = mkRepo('hardening');
+  const traceFile = path.join(base, 'trace2.json');
+  const saved = { ev: process.env.GIT_TRACE2_EVENT, vars: process.env.GIT_TRACE2_ENV_VARS };
+  process.env.GIT_TRACE2_EVENT = traceFile;
+  process.env.GIT_TRACE2_ENV_VARS = 'GIT_OPTIONAL_LOCKS';
+  try {
+    assert.ok(await probeWorkspace(d));
+  } finally {
+    if (saved.ev === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = saved.ev;
+    if (saved.vars === undefined) delete process.env.GIT_TRACE2_ENV_VARS; else process.env.GIT_TRACE2_ENV_VARS = saved.vars;
+  }
+  const events = readFileSync(traceFile, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+  const starts = events.filter((e) => e.event === 'start').map((e) => e.argv as string[])
+    .filter((argv) => argv.includes(d)); // the probe's own calls (git may spawn helpers of its own)
+  assert.ok(starts.some((argv) => argv.includes('status')), 'status call traced');
+  assert.ok(starts.length >= 3, 'rev-parse, status and config were traced');
+  for (const argv of starts) {
+    assert.ok(argv.includes('--no-optional-locks'), argv.join(' '));
+    assert.ok(argv.some((a, i) => a === '-c' && argv[i + 1] === 'core.fsmonitor=false'), argv.join(' '));
+    assert.ok(argv.some((a, i) => a === '-c' && argv[i + 1] === 'core.untrackedCache=false'), argv.join(' '));
+  }
+  const envParams = events.filter((e) => e.event === 'def_param' && e.param === 'GIT_OPTIONAL_LOCKS');
+  assert.ok(envParams.length >= 3 && envParams.every((e) => e.value === '0'));
+  assert.equal(existsSync(path.join(d, '.git', 'index.lock')), false);
+});
+
+test('probe with an injected runner issues one call and leaves no index.lock', async () => {
   const d = mkRepo('nolock');
   const seen: string[][] = [];
-  const w = await probeWorkspace(d, { run: async (args) => { seen.push(args); return null; } });
-  assert.equal(w, null);
+  assert.equal(await probeWorkspace(d, { run: async (args) => { seen.push(args); return null; } }), null);
   assert.equal(seen.length, 1);
+  assert.equal(existsSync(path.join(d, '.git', 'index.lock')), false);
 });
 
 test('submodule: not a worktree, repoRoot is its own toplevel', async () => {

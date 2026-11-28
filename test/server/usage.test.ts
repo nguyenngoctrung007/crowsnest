@@ -194,3 +194,21 @@ test('dayBreakdown buckets by day in the given zone and splits each day', () => 
   assert.deepEqual(vn[0]!.series.map((s) => s.key), ['w1', 'w2']);
   assert.deepEqual(dayBreakdown([], 'model', table, 'UTC'), []);
 });
+
+test('dayBreakdown fills empty days in [from, to) with zero totals and empty series', () => {
+  const rows = [row({ timestamp: Date.parse('2026-01-03T10:00:00Z'), model: 'model-a', inputTokens: 5 })];
+  const from = Date.parse('2026-01-01T12:00:00Z');
+  const to = Date.parse('2026-01-05T00:00:00Z');
+  const days = dayBreakdown(rows, 'model', table, 'UTC', { from, to });
+  assert.deepEqual(days.map((d) => d.day), ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04']);
+  assert.deepEqual(days.map((d) => d.totals.headline), [0, 0, 5, 0]);
+  assert.deepEqual(days[0]!.series, []);
+  assert.equal(days[0]!.totals.costUsd, null);
+  // zone shift: the same window in +07:00 ends on the local day of `to - 1`
+  const vn = dayBreakdown([], 'model', table, 'Asia/Ho_Chi_Minh', { from, to });
+  assert.deepEqual(vn.map((d) => d.day), ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05']);
+  // capped at 400 days (the newest ones)
+  const long = dayBreakdown([], 'model', table, 'UTC', { from: 0, to: 1000 * 86_400_000 });
+  assert.equal(long.length, 400);
+  assert.equal(long.at(-1)!.day, '1972-09-26');
+});
