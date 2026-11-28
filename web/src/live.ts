@@ -70,20 +70,22 @@ const isRecord = (x: unknown): x is RecordView => {
   return typeof r.kind === 'string' && typeof r.value === 'object' && r.value !== null;
 };
 
-// Connection state. `resyncs` increases every time the stream (re)opens: views refetch their snapshot.
+// Connection state. `resyncs` increases every time the stream reopens after the first open: views refetch their snapshot.
 const conn = { connected: false, resyncs: 0 };
 const connListeners = new Set<() => void>();
 const notifyConn = (): void => { for (const fn of connListeners) fn(); };
 
 let started = false;
 let attempts = 0;
+let opened = false;
 
 function connect(): void {
   const es = new EventSource('/api/stream');
   es.onopen = () => {
     attempts = 0;
     conn.connected = true;
-    conn.resyncs++;
+    if (opened) conn.resyncs++; // the first open needs no refetch: views load their own snapshot on mount
+    opened = true;
     notifyConn();
   };
   es.addEventListener('records', (ev) => {

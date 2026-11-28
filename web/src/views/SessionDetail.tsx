@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   errorMessage, fetchEvents, fetchSession, type Cursor, type EventView, type JobView, type SessionResp,
 } from '../api.ts';
@@ -77,23 +77,32 @@ function Timeline({ sessionId, jobs }: { sessionId: string; jobs: Map<string, Jo
 
   useEffect(() => store.watchSession(sessionId), [sessionId]);
 
+  // A pending "load more" belongs to one filter set: abort it when filters change and on unmount.
+  const moreCtl = useRef<AbortController | undefined>(undefined);
+  useEffect(() => { setLoadingMore(false); setMoreError(null); return () => moreCtl.current?.abort(); }, [sessionId, resyncs, types.join(',')]);
+
   // First page (re-run on filter change and after a stream reconnect).
   const error = useRefetch(async (signal) => {
+    if (types.length === 0) { setCursor(null); return; } // every filter off: nothing to ask for
     const r = await fetchEvents(sessionId, { types: allOn ? undefined : types }, signal);
     store.seedEvents(r.events);
     setCursor(r.nextCursor);
   }, [sessionId, resyncs, allOn, types.join(',')], 0);
 
   const loadMore = async (): Promise<void> => {
-    if (!cursor) return;
+    if (!cursor || types.length === 0) return;
+    moreCtl.current?.abort();
+    const c = new AbortController();
+    moreCtl.current = c;
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const r = await fetchEvents(sessionId, { types: allOn ? undefined : types, cursor });
+      const r = await fetchEvents(sessionId, { types: allOn ? undefined : types, cursor }, c.signal);
+      if (c.signal.aborted) return;
       store.seedEvents(r.events);
       setCursor(r.nextCursor);
-    } catch (e) { setMoreError(errorMessage(e)); }
-    setLoadingMore(false);
+    } catch (e) { if (!c.signal.aborted) setMoreError(errorMessage(e)); }
+    if (!c.signal.aborted) setLoadingMore(false);
   };
 
   const shown = [...store.events.values()]

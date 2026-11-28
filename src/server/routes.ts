@@ -3,7 +3,7 @@ import type { Collector } from '../core/ports.ts';
 import { findConflicts } from '../core/conflicts.ts';
 import type { Price } from './pricing.ts';
 import type { Store } from './store/store.ts';
-import { burnRate, groupBy, totals } from './usage.ts';
+import { burnRate, dayBreakdown, groupBy, totals } from './usage.ts';
 import { jobViews, toEventView } from './views.ts';
 
 // JSON API handlers (GET only). The router in http.ts handles security, methods, SSE and hooks.
@@ -136,7 +136,10 @@ function usage(c: ApiContext, q: URLSearchParams): ApiResult {
   if (from > to) badRequest();
   const g = single(q, 'groupBy') ?? 'day';
   if (!(GROUPS as readonly string[]).includes(g)) badRequest();
+  const split = single(q, 'split');
+  if (split !== undefined && (g !== 'day' || (split !== 'workspace' && split !== 'model'))) badRequest();
   const rows = c.store.usageRows({ from, to });
+  if (split !== undefined) return ok({ days: dayBreakdown(rows, split as 'workspace' | 'model', c.pricing, c.tz) });
   return ok({ from, to, groupBy: g, groups: groupBy(rows, g as Group, c.pricing, c.tz), totals: totals(rows, c.pricing) });
 }
 

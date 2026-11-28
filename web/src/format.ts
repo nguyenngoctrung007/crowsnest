@@ -63,3 +63,16 @@ export function formatDuration(ms: number): string {
   if (m < 60) return `${m} phút ${Math.floor(s % 60)} s`;
   return `${Math.floor(m / 60)} giờ ${m % 60} phút`;
 }
+
+// Base names of paths; names that occur more than once get the parent directory appended.
+export function uniqueLabels(paths: string[]): string[] {
+  const base = paths.map((p) => baseName(p) || p);
+  const count = new Map<string, number>();
+  for (const b of base) count.set(b, (count.get(b) ?? 0) + 1);
+  return paths.map((p, i) => {
+    if (count.get(base[i]!)! < 2) return base[i]!;
+    const segs = p.split(/[\\/]+/).filter((s) => s !== '');
+    const parent = segs.length > 1 ? segs[segs.length - 2]! : '';
+    return parent ? `${base[i]} (${parent})` : base[i]!;
+  });
+}

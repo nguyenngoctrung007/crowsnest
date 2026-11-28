@@ -50,3 +50,11 @@ export function fetchUsage(o: { from: number; to: number; groupBy: UsageGroupBy 
   const q = new URLSearchParams({ from: String(Math.floor(o.from)), to: String(Math.floor(o.to)), groupBy: o.groupBy });
   return getJson<UsageResp>(`/api/usage?${q}`, signal);
 }
+
+export interface UsageDay { day: string; totals: UsageTotals; series: { key: string; totals: UsageTotals }[] }
+
+// One request, bucketed by day in the server's time zone and split by workspace or model.
+export function fetchUsageDays(o: { from: number; to: number; split: 'workspace' | 'model' }, signal?: AbortSignal) {
+  const q = new URLSearchParams({ from: String(Math.floor(o.from)), to: String(Math.floor(o.to)), groupBy: 'day', split: o.split });
+  return getJson<{ days: UsageDay[] }>(`/api/usage?${q}`, signal);
+}

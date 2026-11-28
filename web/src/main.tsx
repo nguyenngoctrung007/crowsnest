@@ -1,4 +1,5 @@
 import { render } from 'preact';
+import { useEffect } from 'preact/hooks';
 import { Overview } from './views/Overview.tsx';
 import { SessionDetail } from './views/SessionDetail.tsx';
 import { Usage } from './views/Usage.tsx';
@@ -13,10 +14,15 @@ const NAV: { name: Route['name']; href: string; label: string }[] = [
   { name: 'usage', href: '#/usage', label: 'Usage' },
 ];
 
+const TITLES: Record<Route['name'], string> = {
+  overview: 'Tổng quan', session: 'Session', workspaces: 'Workspaces', usage: 'Usage', notfound: 'Không tìm thấy',
+};
+
 function App() {
   const route = useRoute();
   const { connected } = useConnection();
   const current = route.name === 'session' ? 'overview' : route.name;
+  useEffect(() => { document.title = `${TITLES[route.name]} · Crow's Nest`; }, [route.name]);
   return (
     <>
       <header class="topbar">

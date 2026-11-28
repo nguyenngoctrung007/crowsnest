@@ -40,17 +40,26 @@ export function useNow(intervalMs = 30_000): number {
 }
 
 // Runs `run` once immediately and again (throttled, trailing) whenever `triggers` change.
+// With pauseWhenHidden a run due while the tab is hidden waits until it becomes visible.
 // In-flight runs are aborted by newer ones and on unmount. Returns the last error message.
-export function useRefetch(run: (signal: AbortSignal) => Promise<void>, triggers: unknown[], throttleMs = 2000): string | null {
+export function useRefetch(run: (signal: AbortSignal) => Promise<void>, triggers: unknown[], throttleMs = 2000, pauseWhenHidden = false): string | null {
   const runRef = useRef(run);
   runRef.current = run;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const last = useRef(0);
   const ctl = useRef<AbortController | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const [visible, setVisible] = useState(!pauseWhenHidden || document.visibilityState !== 'hidden');
 
   useEffect(() => {
-    if (timer.current !== undefined) return; // a run is already scheduled and will use the latest state
+    if (!pauseWhenHidden) return;
+    const on = (): void => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [pauseWhenHidden]);
+
+  useEffect(() => {
+    if (!visible || timer.current !== undefined) return; // hidden, or a run is already scheduled and will use the latest state
     const wait = Math.max(0, last.current + throttleMs - Date.now());
     timer.current = setTimeout(() => {
       timer.current = undefined;
@@ -63,7 +72,7 @@ export function useRefetch(run: (signal: AbortSignal) => Promise<void>, triggers
         (e: unknown) => { if (!c.signal.aborted) setError(errorMessage(e)); },
       );
     }, wait);
-  }, triggers);
+  }, [...triggers, visible]);
 
   useEffect(() => () => { clearTimeout(timer.current); ctl.current?.abort(); }, []);
   return error;

@@ -15,7 +15,7 @@ export function StatusBadge({ status, inferred = false }: { status: string; infe
   return (
     <span class={cls}>
       {LABELS[status] ?? status}
-      {inferred && <span class="inferred" title="ước đoán" aria-label="ước đoán">~</span>}
+      {inferred && <span class="inferred" role="img" title="ước đoán" aria-label="ước đoán">~</span>}
     </span>
   );
 }

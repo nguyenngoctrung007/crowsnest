@@ -383,6 +383,14 @@ test('overview, workspaces and usage endpoints', async () => {
     assert.equal(u.groups[0].key, 'claude-opus-4');
     assert.equal(u.totals.headline, 60);
     assert.equal(json(await send(c.port, '/api/usage')).groupBy, 'day');
+    const d = json(await send(c.port, `/api/usage?from=0&to=${now + 1000}&groupBy=day&split=model`));
+    assert.equal(d.days.length, 1);
+    assert.equal(d.days[0].totals.headline, 60);
+    assert.equal(d.days[0].series[0].key, 'claude-opus-4');
+    assert.equal(json(await send(c.port, `/api/usage?from=0&to=${now + 1000}&groupBy=day&split=workspace`)).days[0].series[0].key, workspace().id);
+    for (const q of ['split=evil', 'groupBy=model&split=model', 'split=model&split=workspace', 'split=', 'groupBy=day&split=session']) {
+      assert.equal((await send(c.port, `/api/usage?${q}`)).status, 400, q);
+    }
     for (const q of ['groupBy=evil', 'from=abc', 'from=10&to=5', 'to=-1']) {
       assert.equal((await send(c.port, `/api/usage?${q}`)).status, 400, q);
     }

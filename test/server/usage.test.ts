@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Usage } from '../../src/core/model.ts';
 import { loadPricing, priceFor, type Price } from '../../src/server/pricing.ts';
-import { burnRate, groupBy, totals } from '../../src/server/usage.ts';
+import { burnRate, dayBreakdown, groupBy, totals } from '../../src/server/usage.ts';
 
 const PRICE: Price = { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 }; // USD per 1M tokens
 const table: Record<string, Price> = { 'model-a': PRICE };
@@ -176,4 +176,21 @@ test('ordering ties broken by key', () => {
     row({ workspaceId: 'C:\\a', inputTokens: 5 }),
   ], 'workspace', table);
   assert.deepEqual(groups.map((g) => g.key), ['C:\\a', 'C:\\b']);
+});
+
+test('dayBreakdown buckets by day in the given zone and splits each day', () => {
+  const rows = [
+    row({ timestamp: Date.parse('2026-01-01T23:30:00Z'), model: 'model-a', inputTokens: 5, workspaceId: 'w1' }),
+    row({ timestamp: Date.parse('2026-01-02T00:30:00Z'), model: 'model-b', inputTokens: 7, workspaceId: 'w2' }),
+    row({ timestamp: Date.parse('2026-01-02T01:00:00Z'), model: 'model-a', inputTokens: 9, workspaceId: 'w1' }),
+  ];
+  const utc = dayBreakdown(rows, 'model', table, 'UTC');
+  assert.deepEqual(utc.map((d) => d.day), ['2026-01-01', '2026-01-02']);
+  assert.equal(utc[1]!.totals.headline, 16);
+  assert.deepEqual(utc[1]!.series.map((s) => [s.key, s.totals.headline]), [['model-a', 9], ['model-b', 7]]);
+  // +07:00 moves the first row into the 2nd
+  const vn = dayBreakdown(rows, 'workspace', table, 'Asia/Ho_Chi_Minh');
+  assert.deepEqual(vn.map((d) => [d.day, d.totals.headline]), [['2026-01-02', 21]]);
+  assert.deepEqual(vn[0]!.series.map((s) => s.key), ['w1', 'w2']);
+  assert.deepEqual(dayBreakdown([], 'model', table, 'UTC'), []);
 });

@@ -50,7 +50,7 @@ export function Overview() {
     store.seedSessions(r.sessions);
     store.seedJobs(r.jobs);
     setSummary({ today: r.today, conflicts: r.conflicts });
-  }, [resyncs, store.summaryVersion]);
+  }, [resyncs, store.summaryVersion], 5000, true);
 
   const groups = useMemo(() => {
     const all = [...store.sessions.values()];

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { baseName, uniqueLabels, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -53,4 +53,10 @@ test('relativeAgo appends "trước" except for "vừa xong"', () => {
 test('formatDuration', () => {
   const table: [number, string][] = [[0, '0 ms'], [450, '450 ms'], [1500, '1.5 s'], [59_000, '59 s'], [61_000, '1 phút 1 s'], [3_600_000, '1 giờ 0 phút']];
   for (const [ms, want] of table) assert.equal(formatDuration(ms), want, String(ms));
+});
+
+test('uniqueLabels appends the parent dir only to duplicate base names', () => {
+  assert.deepEqual(uniqueLabels(['C:\\a\\app', 'C:\\b\\app', 'C:\\a\\web']), ['app (a)', 'app (b)', 'web']);
+  assert.deepEqual(uniqueLabels(['/x/app', '/x/app']), ['app (x)', 'app (x)']);
+  assert.deepEqual(uniqueLabels([]), []);
 });
