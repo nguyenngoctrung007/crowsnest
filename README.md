@@ -32,7 +32,7 @@ Why it runs on your machine and not in Docker: it needs the host's process ids (
 - **Overview.** Sessions grouped by state: waiting for you first, then working, idle, recently ended, and a separate group for automated sessions. Active background jobs and today's token totals sit alongside. Updates arrive live.
 - **Session detail.** A timeline of messages, tool calls and results, background jobs and status changes, with subagents and the models used. Job output and full event detail are loaded on demand.
 - **Workspaces.** Every directory and git worktree where a session ran, with branch, dirty state and ahead/behind counts. Two active interactive sessions in the same worktree are flagged as a high conflict; active sessions in different worktrees of the same repo are flagged as informational.
-- **Usage.** Tokens by day, repo (workspace), model and session, with an API-equivalent cost estimate. The estimate is computed from `data/pricing.json` (USD per 1M tokens); a model that is not in that table gets no estimate. The shipped table has no models yet, so until you add prices the Usage view shows token counts only. It is not what you are billed, especially on a subscription.
+- **Usage.** Tokens by day, repo (workspace), model and session, with an API-equivalent cost estimate. The estimate is computed from `data/pricing.json` (USD per 1M tokens); a model that is not in that table gets no estimate. The shipped table covers current Claude models at Anthropic's published first-party API rates (see its `_source` and `_updated` fields); update it when prices change. It is not what you are billed, especially on a subscription.
 
 ## Requirements
 
