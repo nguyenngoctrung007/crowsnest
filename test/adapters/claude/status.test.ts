@@ -236,10 +236,13 @@ test('PostToolUse of a parallel sibling tool does not clear a pending permission
   const done = nextStatus(sib, toolHook('PostToolUse', 1004, { toolName: 'Bash', toolUseId: 'toolu_A' }));
   assert.deepEqual([done.status, 'waitingTool' in done], ['working', false]);
 });
-test('waiting tool falls back to the tool name (payload tool_name or the notification message)', () => {
+test('waiting tool from payload tool_name gates PostToolUse by name; message-only waits are not gated', () => {
   const s = nextStatus(base(), hook('notification-permission', 1000)); // "...permission to use Bash", no tool fields
-  assert.equal(nextStatus(s, toolHook('PostToolUse', 1001, { toolName: 'Read', toolUseId: 'toolu_B' })).status, 'waiting_for_user');
-  assert.equal(nextStatus(s, toolHook('PostToolUse', 1001, { toolName: 'Bash', toolUseId: 'toolu_A' })).status, 'working');
+  // R28: a tool parsed from the message text is not trusted for gating (display names differ): any PostToolUse clears
+  assert.equal(nextStatus(s, toolHook('PostToolUse', 1001, { toolName: 'Read', toolUseId: 'toolu_B' })).status, 'working');
+  const n = nextStatus(base(), toolHook('Notification', 1000, { notificationType: 'permission_prompt', message: 'x', toolName: 'Bash' }));
+  assert.equal(nextStatus(n, toolHook('PostToolUse', 1001, { toolName: 'Read' })).status, 'waiting_for_user');
+  assert.equal(nextStatus(n, toolHook('PostToolUse', 1001, { toolName: 'Bash' })).status, 'working');
   // AskUserQuestion waits on that tool
   const q = nextStatus(base(), toolHook('PreToolUse', 1000, { toolName: 'AskUserQuestion', toolUseId: 'toolu_Q' }));
   assert.equal(nextStatus(q, toolHook('PostToolUse', 1001, { toolName: 'Bash', toolUseId: 'toolu_X' })).status, 'waiting_for_user');
@@ -250,4 +253,23 @@ test('waiting tool falls back to the tool name (payload tool_name or the notific
   // UserPromptSubmit / Stop still clear regardless of tool
   assert.equal(nextStatus(s, toolHook('UserPromptSubmit', 1001)).status, 'working');
   assert.equal(nextStatus(s, toolHook('Stop', 1001)).status, 'idle');
+});
+
+test('R28a: an ignored sibling PostToolUse leaves lastHookAt alone, so an earlier registry busy still clears the wait', () => {
+  const w = nextStatus(base(), toolHook('Notification', 1000, { notificationType: 'permission_prompt', message: 'm', toolUseId: 'toolu_X' }));
+  const kept = nextStatus(w, toolHook('PostToolUse', 1300, { toolName: 'Read', toolUseId: 'toolu_Y' }));
+  assert.equal(kept.status, 'waiting_for_user');
+  const s = nextStatus(kept, reg('busy', 1400, { updatedAt: 1100 }));
+  assert.equal(s.status, 'working');
+});
+test('R28b: wait parsed from message text ("permission to use Update"), PostToolUse tool_name Edit clears it', () => {
+  const w = nextStatus(base(), toolHook('Notification', 1000, { notificationType: 'permission_prompt', message: 'Claude needs your permission to use Update' }));
+  assert.equal(w.status, 'waiting_for_user');
+  assert.equal(nextStatus(w, toolHook('PostToolUse', 1001, { toolName: 'Edit', toolUseId: 'toolu_E' })).status, 'working');
+});
+test('R28c: payload tool_use_id wait, PostToolUse of another id keeps the wait and returns the state unchanged', () => {
+  const w = nextStatus(base(), toolHook('Notification', 1000, { notificationType: 'permission_prompt', message: 'm', toolUseId: 'toolu_X' }));
+  const kept = nextStatus(w, toolHook('PostToolUse', 1300, { toolName: 'Bash', toolUseId: 'toolu_Y' }));
+  assert.equal(kept, w);
+  assert.equal(kept.lastHookAt, 1000);
 });

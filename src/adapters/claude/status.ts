@@ -8,9 +8,11 @@ export type StatusInput =
   // activityAt: timestamp of the newest user/assistant line just read (R16a: activity after waiting began clears it).
   | { source: 'transcript'; pendingToolUseIds: number; lastActivityAt: number; at: number; activityAt?: number };
 // waitingSince: input `at` of the transition into waiting_for_user; waitingOrigin: who put it there.
-// waitingTool: the tool a hook-sourced wait is about, when known (only its PostToolUse ends the wait, not a sibling's).
+// waitingTool: the tool a hook-sourced wait is about, when known. When it came from the payload (tool_use_id/tool_name),
+// only its PostToolUse ends the wait, not a sibling's; when it was parsed from the notification text ('message': display
+// names differ from tool names, e.g. Edit shown as "Update"), any PostToolUse ends it.
 // All three are present only while waiting (waitingSince and waitingTool only when known).
-export interface WaitingTool { id?: string; name?: string }
+export interface WaitingTool { id?: string; name?: string; from: 'payload' | 'message' }
 export interface StatusState { status: SessionStatus; source: 'hook' | 'inferred'; waitingReason: string | null; lastHookAt: number | null;
   waitingSince?: number; waitingOrigin?: 'hook' | 'registry'; waitingTool?: WaitingTool }
 
@@ -21,16 +23,18 @@ const DIALOG_OPEN = 'dialog open';
 
 // The tool named by a hook payload: tool_use_id / tool_name, else "... permission to use <Tool>" in a notification.
 function hookTool(i: Extract<StatusInput, { source: 'hook' }>): WaitingTool | undefined {
-  const name = i.toolName ?? (i.event === 'Notification' ? /permission to use ([\w.:-]+)/i.exec(i.message ?? '')?.[1] : undefined);
   const id = i.toolUseId !== undefined && i.toolUseId.length <= TOOL_REF_MAX ? i.toolUseId : undefined;
-  const n = name !== undefined && name.length <= TOOL_REF_MAX ? name : undefined;
-  if (id === undefined && n === undefined) return undefined;
-  return { ...(id !== undefined ? { id } : {}), ...(n !== undefined ? { name: n } : {}) };
+  const n = i.toolName !== undefined && i.toolName.length <= TOOL_REF_MAX ? i.toolName : undefined;
+  if (id !== undefined || n !== undefined) {
+    return { ...(id !== undefined ? { id } : {}), ...(n !== undefined ? { name: n } : {}), from: 'payload' };
+  }
+  const shown = i.event === 'Notification' ? /permission to use ([\w.:-]+)/i.exec(i.message ?? '')?.[1] : undefined;
+  return shown !== undefined && shown.length <= TOOL_REF_MAX ? { name: shown, from: 'message' } : undefined;
 }
 
 // Whether a PostToolUse for `done` ends a wait on `waiting`. Unknown on either side: yes (cannot tell siblings apart).
 function sameTool(waiting: WaitingTool | undefined, done: WaitingTool | undefined): boolean {
-  if (!waiting || !done) return true;
+  if (!waiting || !done || waiting.from !== 'payload') return true;
   if (waiting.id !== undefined && done.id !== undefined) return waiting.id === done.id;
   if (waiting.name !== undefined && done.name !== undefined) return waiting.name === done.name;
   return true;
@@ -83,9 +87,10 @@ function transition(prev: StatusState, input: StatusInput): StatusState {
       if (!h) return prev;
       // ended is terminal except for a new turn or session start.
       if (prev.status === 'ended' && input.event !== 'SessionStart' && input.event !== 'UserPromptSubmit') return prev;
-      // A sibling tool finishing (parallel tool calls) does not end a wait on another tool's permission prompt.
+      // A sibling tool finishing (parallel tool calls) does not end a wait on another tool's permission prompt. The state
+      // stays exactly as it was (lastHookAt too), so a registry busy written before this hook can still clear the wait.
       if (input.event === 'PostToolUse' && waiting && prev.waitingOrigin === 'hook' && !sameTool(prev.waitingTool, hookTool(input))) {
-        return { ...prev, lastHookAt: input.at };
+        return prev;
       }
       const tool = h.status === 'waiting_for_user' ? hookTool(input) : undefined;
       return { status: h.status, source: 'hook', waitingReason: h.reason, lastHookAt: input.at,
