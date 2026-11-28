@@ -47,7 +47,8 @@ export function jobStatusFrom(exitCode: number | null, sessionAlive: boolean): J
 
 const ANSI = new RegExp(
   [
-    '\\u001b\\][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)', // OSC
+    // OSC and DCS/SOS/PM/APC strings: body up to ST (ESC \) or BEL, or to the end of the text when unterminated.
+    '\\u001b[\\]PX^_][\\s\\S]*?(?:\\u0007|\\u001b\\\\|$)',
     '\\u001b\\[[0-?]*[ -/]*[@-~]',                         // CSI
     '\\u001b[()*+][0-2AB]',                                // charset designation
     '\\u001b[0-9=>78DEHMNOPVWXZ^_\\\\c]',                  // other two-byte escapes

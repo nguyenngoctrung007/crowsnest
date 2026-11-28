@@ -163,3 +163,21 @@ test('in-root name starting with .. is allowed', async () => {
     assert.deepEqual(await readOutputTail(root, path.join(root, '..foo.output'), 100), { text: 'hi', truncated: false });
   });
 });
+
+test('strips DCS/SOS/PM/APC string bodies and unterminated OSC/DCS up to end of text', async () => {
+  await withTmp(async root => {
+    const f = path.join(root, 's.output');
+    const E = String.fromCharCode(27);
+    const ST = E + String.fromCharCode(92);
+    const bel = String.fromCharCode(7);
+    const nl = String.fromCharCode(10);
+    const input = 'a' + E + 'Pq#1;2;0;0;0' + ST + 'b' + E + 'Xsos body' + ST + 'c' + E + '^pm body' + bel + 'd' + E + '_apc body' + ST
+      + 'e' + E + ']0;title' + bel + 'f' + nl + 'visible' + nl + E + ']8;;never terminated' + nl + 'secret-tail';
+    await fs.writeFile(f, input);
+    const r = await readOutputTail(root, f, 10_000);
+    assert.ok(r);
+    assert.equal(r.text, 'abcdef' + nl + 'visible' + nl);
+    await fs.writeFile(f, 'x' + E + 'Pdcs unterminated' + nl + 'more');
+    assert.equal((await readOutputTail(root, f, 10_000))?.text, 'x');
+  });
+});
