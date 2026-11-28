@@ -1,0 +1,31 @@
+{
+  "name": "crowsnest",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local, read-only web portal that observes Claude Code sessions.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "crowsnest": "bin/crowsnest.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "data"
+  ],
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning src/cli/main.ts",
+    "build": "tsc -p tsconfig.build.json && vite build web",
+    "test": "node --disable-warning=ExperimentalWarning --test --experimental-test-coverage \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "2.10.6",
+    "@types/node": "26.6.11",
+    "preact": "11.2.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}
