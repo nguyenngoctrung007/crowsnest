@@ -89,3 +89,9 @@ test('readRegistry returns [] only for ENOENT, rethrows other errors', async () 
     await assert.rejects(readRegistry(file), (e: NodeJS.ErrnoException) => e.code === 'ENOTDIR');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('registry exposes waitingFor (R18a)', async () => {
+  const entries = await readRegistry(fixtures);
+  assert.equal(entries.find((e) => e.pid === 222)!.waitingFor, 'permission prompt');
+  assert.equal(entries.find((e) => e.pid === 111)!.waitingFor, null);
+});

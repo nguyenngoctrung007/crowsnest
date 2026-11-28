@@ -132,12 +132,23 @@ export class Store {
         return row && { kind: 'event', value: toEvent(row) };
       }
       case 'usage': {
+        // R19: the same message can be logged more than once with growing counts. Keep the max of each token
+        // column and the earliest timestamp; report a change only when the row is new or a count increased.
         const v = r.value;
-        const res = this.#stmt(`INSERT INTO usage (message_id, session_id, job_id, model, timestamp, input_tokens,
+        const before = this.#get('SELECT * FROM usage WHERE message_id = ?', v.messageId);
+        this.#stmt(`INSERT INTO usage (message_id, session_id, job_id, model, timestamp, input_tokens,
           output_tokens, cache_creation_tokens, cache_read_tokens, thinking_tokens) VALUES (${marks(10)})
-          ON CONFLICT(message_id) DO NOTHING`).run(v.messageId, v.sessionId, v.jobId, v.model, v.timestamp,
-          v.inputTokens, v.outputTokens, v.cacheCreationTokens, v.cacheReadTokens, v.thinkingTokens);
-        return Number(res.changes) > 0 ? r : null;
+          ON CONFLICT(message_id) DO UPDATE SET timestamp = MIN(usage.timestamp, excluded.timestamp),
+          input_tokens = MAX(usage.input_tokens, excluded.input_tokens),
+          output_tokens = MAX(usage.output_tokens, excluded.output_tokens),
+          cache_creation_tokens = MAX(usage.cache_creation_tokens, excluded.cache_creation_tokens),
+          cache_read_tokens = MAX(usage.cache_read_tokens, excluded.cache_read_tokens),
+          thinking_tokens = MAX(usage.thinking_tokens, excluded.thinking_tokens)`).run(v.messageId, v.sessionId, v.jobId,
+          v.model, v.timestamp, v.inputTokens, v.outputTokens, v.cacheCreationTokens, v.cacheReadTokens, v.thinkingTokens);
+        if (!before) return r;
+        const after = this.#get('SELECT * FROM usage WHERE message_id = ?', v.messageId)!;
+        const tokens = ['input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'thinking_tokens'];
+        return tokens.some((c) => (after[c] as number) > (before[c] as number)) ? { kind: 'usage', value: toUsage(after) } : null;
       }
     }
   }
@@ -221,6 +232,22 @@ export class Store {
   setCursor(key: string, value: string): void {
     this.#stmt('INSERT INTO cursors (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
       .run(key, value);
+  }
+  deleteCursor(key: string): void { this.#stmt('DELETE FROM cursors WHERE key = ?').run(key); }
+  // Writes (value) or deletes (null) several cursors in one transaction.
+  setCursors(entries: Iterable<readonly [string, string | null]>): void {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [k, v] of entries) {
+        if (v === null) this.deleteCursor(k); else this.setCursor(k, v);
+      }
+      this.#db.exec('COMMIT');
+    } catch (e) { this.#rollback(); throw e; }
+  }
+  // Cursors whose key starts with `prefix` (literal match), ordered by key.
+  listCursors(prefix: string): [string, string][] {
+    return this.#all('SELECT key, value FROM cursors WHERE substr(key, 1, ?) = ? ORDER BY key', prefix.length, prefix)
+      .map((r) => [r.key as string, r.value as string]);
   }
 
   close(): void { this.#cache.clear(); this.#db.close(); }

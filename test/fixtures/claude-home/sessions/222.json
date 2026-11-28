@@ -1,1 +1,1 @@
-{"pid":222,"sessionId":"bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb","cwd":"/tmp/x","kind":"sdk","entrypoint":"sdk-ts","status":"waiting"}
+{"pid":222,"sessionId":"bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb","cwd":"/tmp/x","kind":"sdk","entrypoint":"sdk-ts","status":"waiting","waitingFor":"permission prompt"}
