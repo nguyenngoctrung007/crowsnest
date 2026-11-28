@@ -11,8 +11,7 @@ import { startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
-import type { Collector, CollectorRecord } from '../core/ports.ts';
-import { buildCollector } from './wire.ts';
+import { buildCollector, guardedCollector } from './wire.ts';
 import { autostartDisable, autostartEnable, autostartStatus, type AutostartResult } from './autostart.ts';
 
 export interface CliArgs {
@@ -199,30 +198,6 @@ async function runStart(args: CliArgs): Promise<number> {
   });
 
   return finished;
-}
-
-// Starts the collector right away (the initial scan runs in the background) and makes shutdown safe against it:
-// once stop() is called, pushes are dropped (the store may be about to close) and stop() resolves only after the
-// in-flight start() has settled, so the caller can close the store afterwards.
-export function guardedCollector(
-  collector: Collector,
-  apply: (records: CollectorRecord[]) => void,
-  onError: (err: unknown) => void,
-): { stop(): Promise<void> } {
-  let stopping = false;
-  const started = collector.start({
-    push: (recs) => {
-      if (stopping) return;
-      try { apply(recs); } catch (err) { onError(err); }
-    },
-  }).catch(onError);
-  return {
-    async stop() {
-      stopping = true;
-      try { await collector.stop(); } catch (err) { onError(err); }
-      await started;
-    },
-  };
 }
 
 // POSIX hook commands run through a shell, so " $ ` and \ are escaped inside double quotes. On Windows paths cannot

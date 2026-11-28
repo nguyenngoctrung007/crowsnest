@@ -8,7 +8,8 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { autostartDisable, autostartEnable, autostartEntry, autostartStatus } from '../../src/cli/autostart.ts';
-import { buildHookCommand, guardedCollector, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import { buildHookCommand, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import { DeliveryRefused, guardedCollector } from '../../src/cli/wire.ts';
 import type { Collector, CollectorRecord } from '../../src/core/ports.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -230,24 +231,32 @@ describe('review fixes', () => {
     assert.match(lines.join('\n'), /không có tệp port/);
   });
 
-  test('shutdown waits for the in-flight initial scan and drops late pushes', async () => {
+  test('shutdown waits for the in-flight initial scan and refuses late pushes', async () => {
     const applied: CollectorRecord[][] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     let startDone = false;
+    let refused: unknown = null;
     const fake: Collector = {
-      async start(sink) { await gate; sink.push([]); startDone = true; },
+      async start(sink) {
+        await gate;
+        try { sink.push([]); } catch (e) { refused = e; }
+        startDone = true;
+      },
       async stop() {},
       ingestHook() {},
       readJobOutput: async () => null,
       readEventDetail: async () => null,
     };
-    const g = guardedCollector(fake, (recs) => { applied.push(recs); }, () => {});
+    const errors: unknown[] = [];
+    const g = guardedCollector(fake, (recs) => { applied.push(recs); }, (e) => errors.push(e));
     let startDoneWhenStopped = false;
     const stopped = g.stop().then(() => { startDoneWhenStopped = startDone; });
     setTimeout(release, 30);
     await stopped;
     assert.equal(startDoneWhenStopped, true, 'stop resolved only after start settled');
-    assert.equal(applied.length, 0, 'push after stopping is dropped');
+    assert.equal(applied.length, 0, 'push after stopping is not applied');
+    assert.ok(refused instanceof DeliveryRefused, 'push after stopping throws so the adapter keeps its records and cursors');
+    assert.deepEqual(errors, [], 'a refusal while stopping is not reported');
   });
 });
