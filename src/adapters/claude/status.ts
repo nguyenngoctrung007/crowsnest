@@ -92,6 +92,8 @@ function transition(prev: StatusState, input: StatusInput): StatusState {
     }
     case 'transcript': {
       if (prev.status === 'ended' || !waiting) return prev;
+      // Registry-sourced waiting is only cleared by registry or hook inputs; otherwise the next registry read re-asserts it.
+      if (prev.waitingOrigin === 'registry') return prev;
       // R16a: user/assistant activity newer than the start of waiting means the wait is over.
       if (input.activityAt !== undefined && prev.waitingSince !== undefined && input.activityAt > prev.waitingSince) {
         return { ...prev, status: 'working', source: 'inferred', waitingReason: null };

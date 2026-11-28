@@ -182,3 +182,23 @@ test('waiting cleared by transcript activity drops waitingOrigin', () => {
   const t = nextStatus(rw, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 1, at: 2 });
   assert.deepEqual([t.status, 'waitingOrigin' in t, 'waitingSince' in t], ['working', false, false]);
 });
+
+test('registry-sourced waiting is not cleared by transcript inputs', () => {
+  const w = nextStatus(base(), { source: 'registry', status: 'waiting', alive: true, at: 5000, waitingFor: 'approve', updatedAt: 4000 });
+  assert.equal(w.waitingOrigin, 'registry');
+  const a = nextStatus(w, { source: 'transcript', pendingToolUseIds: 0, lastActivityAt: 9000, at: 9000 });
+  assert.equal(a.status, 'waiting_for_user');
+  const b = nextStatus(w, { source: 'transcript', pendingToolUseIds: 1, lastActivityAt: 9000, at: 9000, activityAt: 9000 });
+  assert.equal(b.status, 'waiting_for_user');
+  const again = nextStatus(b, { source: 'registry', status: 'waiting', alive: true, at: 9500, waitingFor: 'approve', updatedAt: 4000 });
+  assert.equal(again.waitingSince, 5000);
+  // registry non-waiting still clears it
+  assert.equal(nextStatus(w, { source: 'registry', status: 'busy', alive: true, at: 9000 }).status, 'working');
+});
+test('registry waiting re-read with same updatedAt keeps waitingSince', () => {
+  const w = nextStatus(base(), { source: 'registry', status: 'waiting', alive: true, at: 5000, waitingFor: 'approve', updatedAt: 4000 });
+  const r = nextStatus(w, { source: 'registry', status: 'waiting', alive: true, at: 8000, waitingFor: 'approve', updatedAt: 4000 });
+  assert.equal(r.waitingSince, 5000);
+  const r2 = nextStatus(w, { source: 'registry', status: 'waiting', alive: true, at: 8000, waitingFor: 'other', updatedAt: 4000 });
+  assert.equal(r2.waitingSince, 5000);
+});
