@@ -202,3 +202,52 @@ test('registry waiting re-read with same updatedAt keeps waitingSince', () => {
   const r2 = nextStatus(w, { source: 'registry', status: 'waiting', alive: true, at: 8000, waitingFor: 'other', updatedAt: 4000 });
   assert.equal(r2.waitingSince, 5000);
 });
+
+test('registry busy newer than the permission hook (user approved, long tool running) -> working', () => {
+  const hw = nextStatus(base(), hook('notification-permission', 1000));
+  const s = nextStatus(hw, reg('busy', 1500, { updatedAt: 1200 }));
+  assert.deepEqual([s.status, s.source, s.waitingReason, 'waitingOrigin' in s], ['working', 'inferred', null, false]);
+});
+test('registry busy older than the permission hook keeps hook waiting', () => {
+  const hw = nextStatus(base(), hook('notification-permission', 1000));
+  assert.equal(nextStatus(hw, reg('busy', 1500, { updatedAt: 900 })), hw);
+  assert.equal(nextStatus(hw, reg('busy', 1500, { updatedAt: 1000 })), hw);
+  assert.equal(nextStatus(hw, reg('busy', 1000 + 6 * MIN, { updatedAt: 900 })), hw);
+});
+test('registry idle newer than a working hook (Esc interrupt, no Stop hook) -> idle at once', () => {
+  const w = nextStatus(base(), hook('pretooluse-bash', 1000));
+  assert.equal(w.status, 'working');
+  const s = nextStatus(w, reg('idle', 1500, { updatedAt: 1200 }));
+  assert.deepEqual([s.status, s.source], ['idle', 'inferred']);
+  // an older registry idle is still ignored within the hook window
+  assert.equal(nextStatus(w, reg('idle', 1500, { updatedAt: 999 })), w);
+});
+
+const toolHook = (event: string, at: number, o: { toolName?: string; toolUseId?: string; notificationType?: string; message?: string } = {}): StatusInput =>
+  ({ source: 'hook', event, at, ...o });
+
+test('PostToolUse of a parallel sibling tool does not clear a pending permission wait (by tool_use_id)', () => {
+  let s = nextStatus(base(), toolHook('PreToolUse', 1000, { toolName: 'Bash', toolUseId: 'toolu_A' }));
+  s = nextStatus(s, toolHook('PreToolUse', 1001, { toolName: 'Read', toolUseId: 'toolu_B' }));
+  s = nextStatus(s, toolHook('Notification', 1002, { notificationType: 'permission_prompt', message: 'Claude needs your permission to use Bash', toolUseId: 'toolu_A' }));
+  assert.equal(s.status, 'waiting_for_user');
+  const sib = nextStatus(s, toolHook('PostToolUse', 1003, { toolName: 'Read', toolUseId: 'toolu_B' }));
+  assert.equal(sib.status, 'waiting_for_user');
+  const done = nextStatus(sib, toolHook('PostToolUse', 1004, { toolName: 'Bash', toolUseId: 'toolu_A' }));
+  assert.deepEqual([done.status, 'waitingTool' in done], ['working', false]);
+});
+test('waiting tool falls back to the tool name (payload tool_name or the notification message)', () => {
+  const s = nextStatus(base(), hook('notification-permission', 1000)); // "...permission to use Bash", no tool fields
+  assert.equal(nextStatus(s, toolHook('PostToolUse', 1001, { toolName: 'Read', toolUseId: 'toolu_B' })).status, 'waiting_for_user');
+  assert.equal(nextStatus(s, toolHook('PostToolUse', 1001, { toolName: 'Bash', toolUseId: 'toolu_A' })).status, 'working');
+  // AskUserQuestion waits on that tool
+  const q = nextStatus(base(), toolHook('PreToolUse', 1000, { toolName: 'AskUserQuestion', toolUseId: 'toolu_Q' }));
+  assert.equal(nextStatus(q, toolHook('PostToolUse', 1001, { toolName: 'Bash', toolUseId: 'toolu_X' })).status, 'waiting_for_user');
+  assert.equal(nextStatus(q, toolHook('PostToolUse', 1002, { toolName: 'AskUserQuestion', toolUseId: 'toolu_Q' })).status, 'working');
+  // unknown waiting tool: any PostToolUse clears (previous behaviour)
+  const u = nextStatus(base(), toolHook('Notification', 1000, { notificationType: 'elicitation_dialog', message: 'Pick one' }));
+  assert.equal(nextStatus(u, toolHook('PostToolUse', 1001, { toolName: 'Read' })).status, 'working');
+  // UserPromptSubmit / Stop still clear regardless of tool
+  assert.equal(nextStatus(s, toolHook('UserPromptSubmit', 1001)).status, 'working');
+  assert.equal(nextStatus(s, toolHook('Stop', 1001)).status, 'idle');
+});

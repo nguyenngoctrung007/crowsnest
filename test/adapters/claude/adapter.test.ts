@@ -253,6 +253,21 @@ test('hook payload updates status with source hook', async () => {
   }));
 });
 
+test('hook tool_use_id is used: a sibling PostToolUse keeps the permission wait, a PostToolUse of the waiting tool clears it', async () => {
+  await withEnv((e) => running(e, async (a, s) => {
+    const base = { session_id: A, cwd: '/w' };
+    a.ingestHook({ ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt',
+      message: 'Claude needs your permission to use Bash', tool_use_id: 'toolu_A' });
+    await waitFor(() => s.session(A)?.status === 'waiting_for_user');
+    a.ingestHook({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_B' });
+    a.ingestHook({ ...base, hook_event_name: 'Notification', notification_type: 'auth_success', message: 'flush marker' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.session(A)!.status, 'waiting_for_user');
+    a.ingestHook({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_A' });
+    await waitFor(() => s.session(A)?.status === 'working');
+  }));
+});
+
 test('R16a: new transcript activity clears waiting', async () => {
   await withEnv((e) => running(e, async (a, s) => {
     e.now.t = Date.parse('2026-11-28T04:14:00.000Z');

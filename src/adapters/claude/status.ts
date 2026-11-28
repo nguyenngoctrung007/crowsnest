@@ -2,19 +2,39 @@ import type { SessionStatus } from '../../core/model.ts';
 import { snippet } from '../../core/redact.ts';
 
 export type StatusInput =
-  | { source: 'hook'; event: string; notificationType?: string; message?: string; toolName?: string; at: number }
+  | { source: 'hook'; event: string; notificationType?: string; message?: string; toolName?: string; toolUseId?: string; at: number }
   // waitingFor: registry reason when status is "waiting"; updatedAt: registry statusUpdatedAt (stale-vs-hook check).
   | { source: 'registry'; status: string | null; alive: boolean; at: number; waitingFor?: string | null; updatedAt?: number | null }
   // activityAt: timestamp of the newest user/assistant line just read (R16a: activity after waiting began clears it).
   | { source: 'transcript'; pendingToolUseIds: number; lastActivityAt: number; at: number; activityAt?: number };
 // waitingSince: input `at` of the transition into waiting_for_user; waitingOrigin: who put it there.
-// Both are present only while waiting (waitingSince only when known).
+// waitingTool: the tool a hook-sourced wait is about, when known (only its PostToolUse ends the wait, not a sibling's).
+// All three are present only while waiting (waitingSince and waitingTool only when known).
+export interface WaitingTool { id?: string; name?: string }
 export interface StatusState { status: SessionStatus; source: 'hook' | 'inferred'; waitingReason: string | null; lastHookAt: number | null;
-  waitingSince?: number; waitingOrigin?: 'hook' | 'registry' }
+  waitingSince?: number; waitingOrigin?: 'hook' | 'registry'; waitingTool?: WaitingTool }
 
 const HOOK_WINS_MS = 5 * 60 * 1000;
+const TOOL_REF_MAX = 200; // longer tool ids/names from a payload are not kept (state is persisted)
 // Registry waitingFor value that means a UI dialog (settings, menus), not the agent waiting on the user.
 const DIALOG_OPEN = 'dialog open';
+
+// The tool named by a hook payload: tool_use_id / tool_name, else "... permission to use <Tool>" in a notification.
+function hookTool(i: Extract<StatusInput, { source: 'hook' }>): WaitingTool | undefined {
+  const name = i.toolName ?? (i.event === 'Notification' ? /permission to use ([\w.:-]+)/i.exec(i.message ?? '')?.[1] : undefined);
+  const id = i.toolUseId !== undefined && i.toolUseId.length <= TOOL_REF_MAX ? i.toolUseId : undefined;
+  const n = name !== undefined && name.length <= TOOL_REF_MAX ? name : undefined;
+  if (id === undefined && n === undefined) return undefined;
+  return { ...(id !== undefined ? { id } : {}), ...(n !== undefined ? { name: n } : {}) };
+}
+
+// Whether a PostToolUse for `done` ends a wait on `waiting`. Unknown on either side: yes (cannot tell siblings apart).
+function sameTool(waiting: WaitingTool | undefined, done: WaitingTool | undefined): boolean {
+  if (!waiting || !done) return true;
+  if (waiting.id !== undefined && done.id !== undefined) return waiting.id === done.id;
+  if (waiting.name !== undefined && done.name !== undefined) return waiting.name === done.name;
+  return true;
+}
 
 function hookStatus(i: Extract<StatusInput, { source: 'hook' }>): { status: SessionStatus; reason: string | null } | null {
   switch (i.event) {
@@ -46,11 +66,12 @@ function hookStatus(i: Extract<StatusInput, { source: 'hook' }>): { status: Sess
 export function nextStatus(prev: StatusState, input: StatusInput): StatusState {
   const next = transition(prev, input);
   if (next === prev) return prev;
-  const { waitingSince: _s, waitingOrigin: _o, ...rest } = next;
+  const { waitingSince: _s, waitingOrigin: _o, waitingTool: tool, ...rest } = next;
   if (next.status !== 'waiting_for_user') return rest;
   const origin = next.waitingOrigin ?? (input.source === 'hook' ? 'hook' : 'registry');
   const since = prev.status === 'waiting_for_user' ? prev.waitingSince : input.at;
-  return since === undefined ? { ...rest, waitingOrigin: origin } : { ...rest, waitingSince: since, waitingOrigin: origin };
+  return { ...rest, ...(since !== undefined ? { waitingSince: since } : {}), waitingOrigin: origin,
+    ...(origin === 'hook' && tool !== undefined ? { waitingTool: tool } : {}) };
 }
 
 function transition(prev: StatusState, input: StatusInput): StatusState {
@@ -62,8 +83,14 @@ function transition(prev: StatusState, input: StatusInput): StatusState {
       if (!h) return prev;
       // ended is terminal except for a new turn or session start.
       if (prev.status === 'ended' && input.event !== 'SessionStart' && input.event !== 'UserPromptSubmit') return prev;
+      // A sibling tool finishing (parallel tool calls) does not end a wait on another tool's permission prompt.
+      if (input.event === 'PostToolUse' && waiting && prev.waitingOrigin === 'hook' && !sameTool(prev.waitingTool, hookTool(input))) {
+        return { ...prev, lastHookAt: input.at };
+      }
+      const tool = h.status === 'waiting_for_user' ? hookTool(input) : undefined;
       return { status: h.status, source: 'hook', waitingReason: h.reason, lastHookAt: input.at,
-        ...(h.status === 'waiting_for_user' ? { waitingOrigin: 'hook' as const } : {}) };
+        ...(h.status === 'waiting_for_user' ? { waitingOrigin: 'hook' as const } : {}),
+        ...(tool !== undefined ? { waitingTool: tool } : {}) };
     }
     case 'registry': {
       if (prev.status === 'ended') return prev;
@@ -82,7 +109,10 @@ function transition(prev: StatusState, input: StatusInput): StatusState {
       }
       if (input.status !== 'busy' && input.status !== 'idle') return prev;
       // R18c: registry busy/idle always clears registry-sourced waiting.
-      if (!fromRegistry) {
+      // A busy/idle write newer than the latest hook is fresher than the hook state and wins (permission approved and a
+      // long tool now runs; Esc interrupt, which fires no Stop hook). Same staleness test as registry waiting.
+      const newerThanHook = prev.lastHookAt !== null && input.updatedAt != null && input.updatedAt > prev.lastHookAt;
+      if (!fromRegistry && !newerThanHook) {
         if (hookRecent(input.at)) return prev;
         // busy is consistent with hook-sourced waiting mid-turn: never flap it back to working.
         if (input.status === 'busy' && waiting) return prev;

@@ -297,7 +297,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (typeof event !== 'string' || event.length === 0 || event.length > MAX_ID) return;
     const cwd = optStr(payload.cwd);
     const input: StatusInput = { source: 'hook', event, notificationType: optStr(payload.notification_type),
-      message: optStr(payload.message), toolName: optStr(payload.tool_name), at: this.#now() };
+      message: optStr(payload.message), toolName: optStr(payload.tool_name), toolUseId: optStr(payload.tool_use_id), at: this.#now() };
     void this.#enqueue(async () => {
       const acc = this.#acc(sid);
       if (cwd && !acc.hookCwd) { acc.hookCwd = cwd; this.#dirty.add(sid); }
