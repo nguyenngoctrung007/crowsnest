@@ -51,19 +51,20 @@ export class Store {
     return store;
   }
 
+  #rollback(): void { try { this.#db.exec('ROLLBACK'); } catch { /* keep original error */ } }
+
   #migrate(): void {
-    this.#db.exec('CREATE TABLE IF NOT EXISTS meta (schema_version INTEGER NOT NULL)');
-    const row = this.#db.prepare('SELECT schema_version AS v FROM meta').get() as { v: number } | undefined;
-    const current = row?.v ?? 0;
-    if (!row) this.#db.prepare('INSERT INTO meta (schema_version) VALUES (0)').run();
-    for (let i = current; i < MIGRATIONS.length; i++) {
-      this.#db.exec('BEGIN');
-      try {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      this.#db.exec('CREATE TABLE IF NOT EXISTS meta (schema_version INTEGER NOT NULL)');
+      const row = this.#db.prepare('SELECT schema_version AS v FROM meta').get() as { v: number } | undefined;
+      if (!row) this.#db.prepare('INSERT INTO meta (schema_version) VALUES (0)').run();
+      for (let i = row?.v ?? 0; i < MIGRATIONS.length; i++) {
         this.#db.exec(MIGRATIONS[i]!);
         this.#db.prepare('UPDATE meta SET schema_version = ?').run(i + 1);
-        this.#db.exec('COMMIT');
-      } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
-    }
+      }
+      this.#db.exec('COMMIT');
+    } catch (e) { this.#rollback(); throw e; }
   }
 
   #stmt(sql: string): StatementSync {
@@ -76,55 +77,59 @@ export class Store {
 
   apply(records: CollectorRecord[]): CollectorRecord[] {
     const changed: CollectorRecord[] = [];
-    this.#db.exec('BEGIN');
+    this.#db.exec('BEGIN IMMEDIATE');
     try {
-      for (const r of records) if (this.#applyOne(r)) changed.push(r);
+      for (const r of records) { const c = this.#applyOne(r); if (c) changed.push(c); }
       this.#db.exec('COMMIT');
-    } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
+    } catch (e) { this.#rollback(); throw e; }
     return changed;
   }
 
-  #upsert(table: string, key: string, before: Row | undefined, cols: [string, SQLInputValue][], keepIfNull: string[]): boolean {
+  #upsert(table: string, key: string, before: Row | undefined, cols: [string, SQLInputValue][], keepIfNull: string[]): Row | null {
     const names = cols.map(([n]) => n);
     const updates = names.filter((n) => n !== key).map((n) =>
       keepIfNull.includes(n) ? `${n} = COALESCE(excluded.${n}, ${table}.${n})` : `${n} = excluded.${n}`);
     this.#stmt(`INSERT INTO ${table} (${names.join(',')}) VALUES (${marks(names.length)}) ON CONFLICT(${key}) DO UPDATE SET ${updates.join(', ')}`)
       .run(...cols.map(([, v]) => v));
-    if (!before) return true;
-    return !sameRow(before, this.#get(`SELECT * FROM ${table} WHERE ${key} = ?`, cols.find(([n]) => n === key)![1]));
+    const after = this.#get(`SELECT * FROM ${table} WHERE ${key} = ?`, cols.find(([n]) => n === key)![1])!;
+    return before && sameRow(before, after) ? null : after;
   }
 
-  #applyOne(r: CollectorRecord): boolean {
+  #applyOne(r: CollectorRecord): CollectorRecord | null {
     switch (r.kind) {
       case 'session': {
         const v = r.value;
-        return this.#upsert('sessions', 'id', this.#get('SELECT * FROM sessions WHERE id = ?', v.id), [
+        const row = this.#upsert('sessions', 'id', this.#get('SELECT * FROM sessions WHERE id = ?', v.id), [
           ['id', v.id], ['agent_kind', v.agentKind], ['agent_version', v.agentVersion], ['mode', v.mode], ['cwd', v.cwd],
           ['workspace_id', v.workspaceId], ['name', v.name], ['entrypoint', v.entrypoint], ['pid', v.pid],
           ['status', v.status], ['status_source', v.statusSource], ['waiting_reason', v.waitingReason],
           ['started_at', v.startedAt], ['last_activity_at', v.lastActivityAt], ['ended_at', v.endedAt], ['model', v.model]],
         ['workspace_id']);
+        return row && { kind: 'session', value: toSession(row) };
       }
       case 'job': {
         const v = r.value;
-        return this.#upsert('jobs', 'id', this.#get('SELECT * FROM jobs WHERE id = ?', v.id), [
+        const row = this.#upsert('jobs', 'id', this.#get('SELECT * FROM jobs WHERE id = ?', v.id), [
           ['id', v.id], ['session_id', v.sessionId], ['kind', v.kind], ['description', v.description],
           ['status', v.status], ['exit_code', v.exitCode], ['started_at', v.startedAt], ['ended_at', v.endedAt],
           ['output_ref', v.outputRef]], []);
+        return row && { kind: 'job', value: toJob(row) };
       }
       case 'workspace': {
         const v = r.value;
-        return this.#upsert('workspaces', 'id', this.#get('SELECT * FROM workspaces WHERE id = ?', v.id), [
+        const row = this.#upsert('workspaces', 'id', this.#get('SELECT * FROM workspaces WHERE id = ?', v.id), [
           ['id', v.id], ['path', v.path], ['repo_root', v.repoRoot], ['remote_url', v.remoteUrl],
           ['is_worktree', v.isWorktree ? 1 : 0], ['branch', v.branch],
           ['dirty', v.dirty === null ? null : v.dirty ? 1 : 0], ['ahead', v.ahead], ['behind', v.behind],
           ['last_checked_at', v.lastCheckedAt]], ['repo_root', 'remote_url']);
+        return row && { kind: 'workspace', value: toWorkspace(row) };
       }
       case 'event': {
         const v = r.value;
-        return this.#upsert('events', 'id', this.#get('SELECT * FROM events WHERE id = ?', v.id), [
+        const row = this.#upsert('events', 'id', this.#get('SELECT * FROM events WHERE id = ?', v.id), [
           ['id', v.id], ['session_id', v.sessionId], ['job_id', v.jobId], ['timestamp', v.timestamp], ['type', v.type],
           ['tool_name', v.toolName], ['duration_ms', v.durationMs], ['snippet', v.snippet], ['detail_ref', v.detailRef]], []);
+        return row && { kind: 'event', value: toEvent(row) };
       }
       case 'usage': {
         const v = r.value;
@@ -132,7 +137,7 @@ export class Store {
           output_tokens, cache_creation_tokens, cache_read_tokens, thinking_tokens) VALUES (${marks(10)})
           ON CONFLICT(message_id) DO NOTHING`).run(v.messageId, v.sessionId, v.jobId, v.model, v.timestamp,
           v.inputTokens, v.outputTokens, v.cacheCreationTokens, v.cacheReadTokens, v.thinkingTokens);
-        return Number(res.changes) > 0;
+        return Number(res.changes) > 0 ? r : null;
       }
     }
   }
@@ -162,11 +167,13 @@ export class Store {
     return r ? toJob(r) : null;
   }
 
-  listEvents(sessionId: string, opts: { before?: number; limit: number; types?: TimelineEventType[] }): TimelineEvent[] {
+  listEvents(sessionId: string, opts: { before?: number; beforeId?: string; limit: number; types?: TimelineEventType[] }): TimelineEvent[] {
     const where = ['session_id = ?']; const p: SQLInputValue[] = [sessionId];
-    if (opts.before !== undefined) { where.push('timestamp < ?'); p.push(opts.before); }
+    if (opts.before !== undefined && opts.beforeId !== undefined) {
+      where.push('(timestamp < ? OR (timestamp = ? AND id < ?))'); p.push(opts.before, opts.before, opts.beforeId);
+    } else if (opts.before !== undefined) { where.push('timestamp < ?'); p.push(opts.before); }
     if (opts.types?.length) { where.push(`type IN (${marks(opts.types.length)})`); p.push(...opts.types); }
-    p.push(opts.limit);
+    p.push(Math.min(500, Math.max(1, Math.trunc(opts.limit) || 1))); // limit clamped to 1..500
     return this.#all(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY timestamp DESC, id DESC LIMIT ?`, ...p)
       .map(toEvent);
   }
