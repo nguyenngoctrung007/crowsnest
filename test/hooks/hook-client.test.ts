@@ -2,20 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer, type Socket } from 'node:net';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 type RunResult = { code: number | null; stdout: string; stderr: string; ms: number };
 
-function runClient(dataDirPath: string, stdinPayload: string | null): Promise<RunResult> {
+const HOOKS_DIR = path.join(import.meta.dirname, '..', '..', 'src', 'hooks');
+const CLIENT = path.join(HOOKS_DIR, 'hook-client.ts');
+
+function runClient(dataDirPath: string, stdinPayload: string | null, script: string = CLIENT): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const child = spawn(
-      process.execPath,
-      ['--disable-warning=ExperimentalWarning', 'src/hooks/hook-client.ts'],
-      { env: { ...process.env, CROWSNEST_DATA_DIR: dataDirPath }, stdio: ['pipe', 'pipe', 'pipe'] },
-    );
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', script], {
+      env: { ...process.env, CROWSNEST_DATA_DIR: dataDirPath },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => (stdout += d));
@@ -29,6 +32,18 @@ function runClient(dataDirPath: string, stdinPayload: string | null): Promise<Ru
 
 function tempDir(): string {
   return mkdtempSync(path.join(tmpdir(), 'crowsnest-hook-'));
+}
+
+async function countingServer(): Promise<{ port: number; hits: () => number; close: () => void }> {
+  let n = 0;
+  const server = createServer((req, res) => {
+    n++;
+    req.resume();
+    res.writeHead(204);
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return { port: (server.address() as { port: number }).port, hits: () => n, close: () => server.close() };
 }
 
 test('hook client exits 0 fast when server is down', async () => {
@@ -64,9 +79,33 @@ test('hook client finishes within 1 s even if stdin never closes', async () => {
   try {
     const r = await runClient(dir, null);
     assert.equal(r.code, 0);
-    assert.ok(r.ms < 1500, `took ${r.ms} ms`);
+    assert.ok(r.ms < 1000, `took ${r.ms} ms`);
     assert.equal(r.stdout, '');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hook client exits 0 within 1 s when server accepts but never responds', async () => {
+  const dir = tempDir();
+  const sockets: Socket[] = [];
+  const server = createNetServer((sock) => {
+    sockets.push(sock);
+    sock.on('error', () => {});
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const { port } = server.address() as { port: number };
+    writeFileSync(path.join(dir, 'hook-token'), 'tok');
+    writeFileSync(path.join(dir, 'port'), String(port));
+    const r = await runClient(dir, '{"hook_event_name":"Stop"}');
+    assert.equal(r.code, 0);
+    assert.ok(r.ms < 1000, `took ${r.ms} ms`);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, '');
+  } finally {
+    for (const s of sockets) s.destroy();
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -101,6 +140,65 @@ test('hook client posts payload with token', async () => {
     assert.equal(seen.body, payload);
   } finally {
     server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const bad of ['80@evil.com', '0', '65536', 'abc', '', '-1', '1.5', '8080/x']) {
+  test(`hook client sends nothing for bad port value ${JSON.stringify(bad)}`, async () => {
+    const dir = tempDir();
+    const srv = await countingServer();
+    try {
+      writeFileSync(path.join(dir, 'hook-token'), 'tok');
+      writeFileSync(path.join(dir, 'port'), bad);
+      const r = await runClient(dir, '{"a":1}');
+      assert.equal(r.code, 0);
+      assert.equal(r.stdout, '');
+      assert.equal(srv.hits(), 0);
+    } finally {
+      srv.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('hook client does not allow header injection via token', async () => {
+  const dir = tempDir();
+  const srv = await countingServer();
+  try {
+    writeFileSync(path.join(dir, 'hook-token'), 'abc\r\nX-Evil: 1');
+    writeFileSync(path.join(dir, 'port'), String(srv.port));
+    const r = await runClient(dir, '{"a":1}');
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, '');
+    assert.equal(srv.hits(), 0);
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hook client still works when launched through a symlinked directory', async (t) => {
+  const dir = tempDir();
+  const link = path.join(dir, 'linked-hooks');
+  try {
+    try {
+      symlinkSync(HOOKS_DIR, link, 'junction');
+    } catch {
+      t.skip('cannot create symlink/junction here');
+      return;
+    }
+    const srv = await countingServer();
+    try {
+      writeFileSync(path.join(dir, 'hook-token'), 'tok');
+      writeFileSync(path.join(dir, 'port'), String(srv.port));
+      const r = await runClient(dir, '{"a":1}', path.join(link, 'hook-client.ts'));
+      assert.equal(r.code, 0);
+      assert.equal(srv.hits(), 1);
+    } finally {
+      srv.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

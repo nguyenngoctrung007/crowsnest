@@ -1,5 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { request } from 'node:http';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { dataDir } from '../core/paths.ts';
 
@@ -10,6 +12,7 @@ const MAX_STDIN_BYTES = 64 * 1024;
 const TOTAL_BUDGET_MS = 900;
 const STDIN_DEADLINE_MS = 300;
 const POST_TIMEOUT_MS = 800;
+const HARD_EXIT_AT_MS = 950; // since process start
 
 // Resolves with the full payload, or null when stdin exceeds the cap, errors, or does not
 // close before the deadline (a truncated JSON body is useless, so it is dropped).
@@ -24,7 +27,8 @@ function readStdin(stdin: NodeJS.ReadableStream, deadlineMs: number): Promise<Bu
       clearTimeout(timer);
       stdin.removeListener('data', onData);
       stdin.removeListener('end', onEnd);
-      stdin.removeListener('error', onError);
+      // keep a no-op error listener so a late stream error can never become an uncaught exception
+      stdin.on('error', () => {});
       resolve(value);
     };
     const onData = (chunk: Buffer | string): void => {
@@ -42,6 +46,36 @@ function readStdin(stdin: NodeJS.ReadableStream, deadlineMs: number): Promise<Bu
   });
 }
 
+// Plain node:http to 127.0.0.1 with agent:false: no fetch/undici, so no env proxy can see the token.
+function post(port: number, token: string, body: Buffer, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/api/hooks/claude-code',
+        method: 'POST',
+        agent: false,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': body.length,
+          'x-crowsnest-token': token,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+        res.on('error', () => resolve());
+        res.on('close', () => resolve());
+      },
+    );
+    req.on('error', () => resolve());
+    req.on('close', () => resolve());
+    req.end(body);
+  });
+}
+
 export async function runHook(stdin: NodeJS.ReadableStream, env: NodeJS.ProcessEnv): Promise<void> {
   try {
     const started = Date.now();
@@ -50,26 +84,39 @@ export async function runHook(stdin: NodeJS.ReadableStream, env: NodeJS.ProcessE
 
     const dir = dataDir(env);
     const token = readFileSync(path.join(dir, 'hook-token'), 'utf8').trim();
-    const port = Number(readFileSync(path.join(dir, 'port'), 'utf8').trim());
-    if (!token || !Number.isInteger(port) || port < 1 || port > 65535) return;
+    const portText = readFileSync(path.join(dir, 'port'), 'utf8').trim();
+    // strict: digits only, so values like "80@evil.com" or "8080/x" are never interpolated anywhere
+    if (!/^\d{1,5}$/.test(portText)) return;
+    const port = Number(portText);
+    // visible ASCII only: rejects CR/LF and any other header-injection material
+    if (!/^[\x21-\x7e]+$/.test(token) || port < 1 || port > 65535) return;
 
     const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
     if (remaining <= 0) return;
-    await fetch(`http://127.0.0.1:${port}/api/hooks/claude-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-crowsnest-token': token },
-      body: body.toString('utf8'),
-      signal: AbortSignal.timeout(Math.min(POST_TIMEOUT_MS, remaining)),
-    });
+    await post(port, token, body, Math.min(POST_TIMEOUT_MS, remaining));
   } catch {
     // swallow everything: a hook must never fail or print
   }
 }
 
-const isEntryPoint = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isEntryPoint) {
-  // Hard stop so nothing (open stdin, keep-alive sockets) can hold the process past the budget.
-  setTimeout(() => process.exit(0), 1000).unref();
+// Entry-point check must survive symlinks/junctions: import.meta.url is a realpath, argv[1] may not be.
+function isEntryPoint(): boolean {
+  const argv1 = process.argv[1];
+  if (argv1 === undefined) return false;
+  const norm = (u: string): string => (process.platform === 'win32' ? u.toLowerCase() : u);
+  let target = argv1;
+  try {
+    target = realpathSync(argv1);
+  } catch {
+    // fall back to the raw path
+  }
+  return norm(import.meta.url) === norm(pathToFileURL(target).href);
+}
+
+if (isEntryPoint()) {
+  // Hard stop so nothing (open stdin, sockets) can hold the process past the budget;
+  // measured from process start, not from now.
+  setTimeout(() => process.exit(0), Math.max(50, HARD_EXIT_AT_MS - performance.now())).unref();
   runHook(process.stdin, process.env).then(
     () => process.exit(0),
     () => process.exit(0),

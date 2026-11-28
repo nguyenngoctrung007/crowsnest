@@ -1,4 +1,6 @@
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
+import fs, { chmodSync, statSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -114,7 +116,132 @@ test('marker matches posix and windows paths, not unrelated commands', () => {
     installHooks(t.file, posix, fixedNow);
     // an unrelated hook-client without "crowsnest" is not ours: Stop now has 2 entries
     assert.equal(read(t.file).hooks.Stop.length, 2);
-    assert.equal(installHooks(t.file, CMD, fixedNow).added, 0); // windows form recognized as existing
+    // windows form is recognized as ours and replaces the stale posix command
+    assert.equal(installHooks(t.file, CMD, fixedNow).added, 8);
+    const stop = read(t.file).hooks.Stop;
+    assert.equal(stop.length, 2);
+    assert.equal(stop[1].hooks[0].command, CMD);
+  } finally {
+    t.done();
+  }
+});
+
+test('install replaces stale crowsnest entries and keeps user hooks', () => {
+  const user = { matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] };
+  const old = '"node" "/old/crowsnest/dist/hooks/hook-client.js"';
+  const t = setup(JSON.stringify({ hooks: { Stop: [user, { matcher: '', hooks: [{ type: 'command', command: old, timeout: 2 }] }] } }));
+  try {
+    installHooks(t.file, CMD, fixedNow);
+    const s = read(t.file);
+    assert.equal(s.hooks.Stop.length, 2);
+    assert.deepEqual(s.hooks.Stop[0], user);
+    assert.equal(s.hooks.Stop[1].hooks[0].command, CMD);
+    assert.equal(installHooks(t.file, CMD, fixedNow).added, 0);
+  } finally {
+    t.done();
+  }
+});
+
+test('install accepts a leading BOM but refuses comments', () => {
+  const t = setup('﻿{"a":1}');
+  try {
+    assert.equal(installHooks(t.file, CMD, fixedNow).added, 8);
+    assert.equal(read(t.file).a, 1);
+  } finally {
+    t.done();
+  }
+  const c = setup('// hi\n{"a":1}');
+  try {
+    assert.throws(() => installHooks(c.file, CMD, fixedNow));
+    assert.equal(readFileSync(c.file, 'utf8'), '// hi\n{"a":1}');
+    assert.deepEqual(readdirSync(c.dir), ['settings.json']);
+  } finally {
+    c.done();
+  }
+});
+
+test('backup name gets a -N suffix on collision and never overwrites', () => {
+  const t = setup('{"a":1}');
+  try {
+    const first = installHooks(t.file, CMD, fixedNow);
+    writeFileSync(t.file, '{"a":2}');
+    const second = installHooks(t.file, CMD, fixedNow);
+    assert.notEqual(second.backupFile, first.backupFile);
+    assert.match(second.backupFile!, /-20261128090507-1$/);
+    assert.equal(readFileSync(first.backupFile!, 'utf8'), '{"a":1}');
+    assert.equal(readFileSync(second.backupFile!, 'utf8'), '{"a":2}');
+  } finally {
+    t.done();
+  }
+});
+
+test('uninstall creates a backup when it removes something', () => {
+  const t = setup('{"a":1}');
+  try {
+    installHooks(t.file, CMD, fixedNow);
+    const installed = readFileSync(t.file, 'utf8');
+    const r = uninstallHooks(t.file, fixedNow);
+    assert.equal(r.removed, 8);
+    const backups = () => readdirSync(t.dir).filter((n) => n.includes('crowsnest-backup'));
+    assert.equal(backups().length, 2);
+    assert.ok(backups().some((n) => readFileSync(path.join(t.dir, n), 'utf8') === installed));
+    uninstallHooks(t.file, fixedNow); // nothing removed: no new backup
+    assert.equal(backups().length, 2);
+  } finally {
+    t.done();
+  }
+});
+
+test('failed write removes the temp file and leaves settings untouched', () => {
+  const t = setup('{"a":1}');
+  const m = mock.method(fs, 'renameSync', () => {
+    throw new Error('boom');
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installHooks(t.file, CMD, fixedNow), /boom/);
+  } finally {
+    m.mock.restore();
+    syncBuiltinESMExports();
+  }
+  try {
+    assert.equal(readFileSync(t.file, 'utf8'), '{"a":1}');
+    assert.deepEqual(readdirSync(t.dir).filter((n) => n.includes('.tmp-')), []);
+  } finally {
+    t.done();
+  }
+});
+
+test('install follows a symlinked settings.json and keeps the link', (t) => {
+  const s = setup();
+  try {
+    const real = path.join(s.dir, 'real-settings.json');
+    writeFileSync(real, '{"a":1}');
+    try {
+      symlinkSync(real, s.file, 'file');
+    } catch {
+      t.skip('cannot create symlink here');
+      return;
+    }
+    installHooks(s.file, CMD, fixedNow);
+    assert.ok(fs.lstatSync(s.file).isSymbolicLink());
+    assert.equal(JSON.parse(readFileSync(real, 'utf8')).hooks.Stop.length, 1);
+    uninstallHooks(s.file, fixedNow);
+    assert.ok(fs.lstatSync(s.file).isSymbolicLink());
+    assert.equal(JSON.parse(readFileSync(real, 'utf8')).hooks, undefined);
+  } finally {
+    s.done();
+  }
+});
+
+test('install and uninstall preserve file mode', { skip: process.platform === 'win32' }, () => {
+  const t = setup('{"a":1}');
+  try {
+    chmodSync(t.file, 0o600);
+    installHooks(t.file, CMD, fixedNow);
+    assert.equal(statSync(t.file).mode & 0o777, 0o600);
+    uninstallHooks(t.file, fixedNow);
+    assert.equal(statSync(t.file).mode & 0o777, 0o600);
   } finally {
     t.done();
   }
