@@ -475,6 +475,12 @@ export class ClaudeCodeAdapter implements CollectorQueries {
         acc.st = initialStatus();
         acc.endedAt = null;
         this.#dirty.add(id);
+      } else if (acc.st.status === 'ended' && alive && acc.endedAt !== null && e.statusUpdatedAt != null
+        && e.statusUpdatedAt > acc.endedAt && (e.status === 'busy' || e.status === 'idle' || e.status === 'waiting')) {
+        // Ended (e.g. /clear) and later resumed by the same process: the registry reports it again after the end.
+        acc.st = initialStatus();
+        acc.endedAt = null;
+        this.#dirty.add(id);
       }
       const reg = { kind: e.kind, entrypoint: e.entrypoint, version: e.version, cwd: e.cwd };
       if (acc.lastPid !== e.pid || acc.name !== (e.name ?? acc.name) || JSON.stringify(acc.reg) !== JSON.stringify(reg)) {
