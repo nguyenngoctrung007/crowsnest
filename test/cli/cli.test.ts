@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, get as httpGet } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,8 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { autostartDisable, autostartEnable, autostartEntry, autostartStatus } from '../../src/cli/autostart.ts';
-import { parseArgs } from '../../src/cli/main.ts';
+import { buildHookCommand, guardedCollector, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import type { Collector, CollectorRecord } from '../../src/core/ports.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const mainTs = path.join(root, 'src', 'cli', 'main.ts');
@@ -103,14 +104,6 @@ describe('autostart', () => {
   const nodePath = 'C:\\Program Files\\nodejs\\node.exe';
   const mainPath = 'C:\\My Tools\\crow\'s nest\\dist\\cli\\main.js';
 
-  test('autostart entry for win32 points to node and main with quoted paths', () => {
-    const e = autostartEntry('win32', appData, nodePath, mainPath)!;
-    assert.equal(e.file, path.win32.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'crowsnest.cmd'));
-    assert.match(e.content, /powershell -NoProfile -WindowStyle Hidden -Command/);
-    assert.match(e.content, /Start-Process -WindowStyle Hidden/);
-    assert.ok(e.content.includes(`-FilePath '${nodePath}'`));
-    assert.ok(e.content.includes('\\"C:\\My Tools\\crow\'\'s nest\\dist\\cli\\main.js\\" --no-open'));
-  });
   test('autostart returns null on linux', () => {
     assert.equal(autostartEntry('linux', '/x', '/usr/bin/node', '/x/main.js'), null);
     assert.equal(autostartEnable('darwin', '/x', 'node', 'main'), 'unsupported');
@@ -179,5 +172,82 @@ describe('cli process', () => {
       assert.equal(await r.exited, 1);
       assert.match(r.out(), /đang được chương trình khác dùng/);
     } finally { blocker.close(); }
+  });
+});
+
+describe('review fixes', () => {
+  test('start fails fast (no hang) when the port file cannot be written', async () => {
+    const sb = sandbox();
+    mkdirSync(path.join(sb.data, 'port'), { recursive: true }); // a directory where the file should go
+    const r = run(['--no-open', '--port', String(await freePort())], sb.env);
+    const code = await Promise.race([r.exited, new Promise<string>((res) => setTimeout(() => res('hang'), 10000))]);
+    assert.equal(code, 1);
+    assert.match(r.out(), /tệp port/);
+  });
+
+  test('buildHookCommand requires the ownership marker and quotes for the platform', () => {
+    assert.equal(buildHookCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\My Tools\\crowsnest\\dist\\hooks\\hook-client.js', 'win32'),
+      '"C:\\Program Files\\nodejs\\node.exe" "C:\\My Tools\\crowsnest\\dist\\hooks\\hook-client.js"');
+    assert.equal(buildHookCommand('/usr/bin/node', '/opt/my "app"/$HOME/`x`/crowsnest/dist/hooks/hook-client.js', 'linux'),
+      '"/usr/bin/node" "/opt/my \\"app\\"/\\$HOME/\\`x\\`/crowsnest/dist/hooks/hook-client.js"');
+    assert.throws(() => buildHookCommand('/usr/bin/node', '/opt/tool/dist/hooks/hook-client.js', 'linux'), /crowsnest/);
+  });
+
+  test('hooks install, status, uninstall end to end (client path with spaces)', async () => {
+    const dir = mk();
+    const settingsFile = path.join(dir, 'settings.json');
+    writeFileSync(settingsFile, JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+    const lines: string[] = [];
+    const deps: HooksDeps = {
+      settingsFile, dataDir: dir, log: (m) => lines.push(m), err: (m) => lines.push(`ERR ${m}`),
+      command: buildHookCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\My Tools\\crowsnest\\dist\\hooks\\hook-client.js', 'win32'),
+    };
+    assert.equal(await runHooks('status', deps), 0);
+    assert.match(lines.join('\n'), /Hooks: chưa cài/);
+    assert.equal(await runHooks('install', deps), 0);
+    const installed = readFileSync(settingsFile, 'utf8');
+    assert.ok(installed.includes('C:\\\\My Tools\\\\crowsnest\\\\dist\\\\hooks\\\\hook-client.js'));
+    assert.ok(installed.includes('echo mine'));
+    assert.match(lines.join('\n'), /Bản sao lưu: .*crowsnest-backup-/);
+    lines.length = 0;
+    assert.equal(await runHooks('status', deps), 0);
+    assert.match(lines.join('\n'), /đã cài \(8\/8/);
+    lines.length = 0;
+    assert.equal(await runHooks('uninstall', deps), 0);
+    assert.match(lines.join('\n'), /Đã gỡ 8 hook/);
+    assert.ok(!readFileSync(settingsFile, 'utf8').includes('hook-client'));
+    assert.ok(readFileSync(settingsFile, 'utf8').includes('echo mine'));
+    lines.length = 0;
+    await runHooks('status', deps);
+    assert.match(lines.join('\n'), /Hooks: chưa cài/);
+  });
+
+  test('hooks status ignores a port file that is not an integer >= 1024', async () => {
+    const dir = mk();
+    writeFileSync(path.join(dir, 'port'), '80');
+    const lines: string[] = [];
+    await runHooks('status', { settingsFile: path.join(dir, 'none.json'), dataDir: dir, command: null, log: (m) => lines.push(m), err: () => {} });
+    assert.match(lines.join('\n'), /không có tệp port/);
+  });
+
+  test('shutdown waits for the in-flight initial scan and drops late pushes', async () => {
+    const applied: CollectorRecord[][] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let startDone = false;
+    const fake: Collector = {
+      async start(sink) { await gate; sink.push([]); startDone = true; },
+      async stop() {},
+      ingestHook() {},
+      readJobOutput: async () => null,
+      readEventDetail: async () => null,
+    };
+    const g = guardedCollector(fake, (recs) => { applied.push(recs); }, () => {});
+    let startDoneWhenStopped = false;
+    const stopped = g.stop().then(() => { startDoneWhenStopped = startDone; });
+    setTimeout(release, 30);
+    await stopped;
+    assert.equal(startDoneWhenStopped, true, 'stop resolved only after start settled');
+    assert.equal(applied.length, 0, 'push after stopping is dropped');
   });
 });

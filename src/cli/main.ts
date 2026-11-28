@@ -13,6 +13,7 @@ import { startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
+import type { Collector, CollectorRecord } from '../core/ports.ts';
 import { autostartDisable, autostartEnable, autostartStatus, type AutostartResult } from './autostart.ts';
 
 export interface CliArgs {
@@ -147,22 +148,42 @@ async function runStart(args: CliArgs): Promise<number> {
   } catch (err) {
     closeStore();
     if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      // Lost a race with another Crow's Nest starting at the same time: look once more.
+      await new Promise((r) => setTimeout(r, 500));
+      if (await isCrowsnest(args.port)) {
+        const url = `http://127.0.0.1:${args.port}`;
+        console.log(`Crow's Nest đã chạy tại ${url}`);
+        if (args.open) openBrowser(url);
+        return 0;
+      }
       console.error(`Cổng ${args.port} đang được chương trình khác dùng. Hãy thử --port <số khác>.`);
     } else console.error(`Không khởi động được máy chủ: ${errTag(err)}`);
     return 1;
   }
   const portFile = path.join(dir, 'port');
-  writeFileSync(portFile, String(server.port));
+  try {
+    writeFileSync(portFile, String(server.port));
+  } catch (err) {
+    console.error(`Không ghi được tệp port trong thư mục dữ liệu: ${errTag(err)}`);
+    try { await server.close(); } catch { /* best effort */ }
+    closeStore();
+    return 1;
+  }
   console.log(`Crow's Nest chạy tại ${server.url}`);
   if (args.open) openBrowser(server.url);
 
+  const guard = guardedCollector(
+    collector,
+    (recs) => server.publish(store.apply(recs)),
+    (err) => console.error(`[crowsnest] collector: ${errTag(err)}`),
+  );
   let stopping = false;
   const finished = new Promise<number>((resolve) => {
     const shutdown = (): void => {
       if (stopping) process.exit(1); // second signal: force
       stopping = true;
       void (async () => {
-        try { await collector.stop(); } catch { /* best effort */ }
+        try { await guard.stop(); } catch { /* best effort */ }
         try { await server.close(); } catch { /* best effort */ }
         closeStore();
         try { unlinkSync(portFile); } catch { /* already gone */ }
@@ -179,17 +200,51 @@ async function runStart(args: CliArgs): Promise<number> {
     }
   });
 
-  try {
-    await collector.start({ push: (recs) => server.publish(store.apply(recs)) });
-  } catch (err) {
-    console.error(`[crowsnest] collector không khởi động được: ${errTag(err)}`);
-  }
   return finished;
+}
+
+// Starts the collector right away (the initial scan runs in the background) and makes shutdown safe against it:
+// once stop() is called, pushes are dropped (the store may be about to close) and stop() resolves only after the
+// in-flight start() has settled, so the caller can close the store afterwards.
+export function guardedCollector(
+  collector: Collector,
+  apply: (records: CollectorRecord[]) => void,
+  onError: (err: unknown) => void,
+): { stop(): Promise<void> } {
+  let stopping = false;
+  const started = collector.start({
+    push: (recs) => {
+      if (stopping) return;
+      try { apply(recs); } catch (err) { onError(err); }
+    },
+  }).catch(onError);
+  return {
+    async stop() {
+      stopping = true;
+      try { await collector.stop(); } catch (err) { onError(err); }
+      await started;
+    },
+  };
+}
+
+// POSIX hook commands run through a shell, so " $ ` and \ are escaped inside double quotes. On Windows paths cannot
+// contain `"` and the command keeps the plain "<exe>" "<script>" form from the brief.
+function shellQuote(s: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? `"${s}"` : `"${s.replace(/["$`\\]/g, '\\$&')}"`;
+}
+
+// Throws (Vietnamese message) when the result would not be recognised as ours by install/uninstall.
+export function buildHookCommand(execPath: string, clientPath: string, platform: NodeJS.Platform = process.platform): string {
+  const command = `${shellQuote(execPath, platform)} ${shellQuote(clientPath, platform)}`;
+  if (!isOurs(command)) {
+    throw new Error('Đường dẫn cài đặt phải chứa "crowsnest" và "hooks/hook-client" để cài/gỡ hooks an toàn. Hãy chạy từ thư mục crowsnest.');
+  }
+  return command;
 }
 
 function hookCommand(): string | null {
   const client = distFile(path.join('hooks', 'hook-client.js'));
-  return client === null ? null : `"${process.execPath}" "${client}"`;
+  return client === null ? null : buildHookCommand(process.execPath, client);
 }
 
 type HookGroup = { hooks?: { command?: unknown }[] };
@@ -208,31 +263,38 @@ function countOurHooks(settingsFile: string): { state: 'missing' | 'invalid' | '
   } catch { return { state: 'invalid', events: 0 }; }
 }
 
-async function runHooks(sub: string): Promise<number> {
-  const settingsFile = claudePaths().settingsFile;
+export interface HooksDeps {
+  settingsFile: string;
+  dataDir: string;
+  command: string | null; // null: dist not built
+  log(msg: string): void;
+  err(msg: string): void;
+}
+
+export async function runHooks(sub: string, d: HooksDeps): Promise<number> {
+  const { settingsFile, log } = d;
   if (sub === 'install') {
-    const command = hookCommand();
-    if (command === null) { console.error('Chưa có dist/hooks/hook-client.js. Chạy `npm run build` trước.'); return 1; }
-    const r = installHooks(settingsFile, command);
-    console.log(r.added === 0 ? 'Hooks đã được cài sẵn, không có thay đổi.' : `Đã cài hooks cho ${r.added} sự kiện vào ${settingsFile}`);
-    if (r.backupFile) console.log(`Bản sao lưu: ${r.backupFile}`);
+    if (d.command === null) { d.err('Chưa có dist/hooks/hook-client.js. Chạy `npm run build` trước.'); return 1; }
+    const r = installHooks(settingsFile, d.command);
+    log(r.added === 0 ? 'Hooks đã được cài sẵn, không có thay đổi.' : `Đã cài hooks cho ${r.added} sự kiện vào ${settingsFile}`);
+    if (r.backupFile) log(`Bản sao lưu: ${r.backupFile}`);
     return 0;
   }
   if (sub === 'uninstall') {
     const r = uninstallHooks(settingsFile);
-    console.log(r.removed === 0
+    log(r.removed === 0
       ? "Không có hooks của Crow's Nest để gỡ."
       : `Đã gỡ ${r.removed} hook khỏi ${settingsFile} (bản sao lưu *.crowsnest-backup-* nằm cùng thư mục).`);
     return 0;
   }
   const h = countOurHooks(settingsFile);
-  if (h.state === 'missing') console.log(`Hooks: chưa cài (không có ${settingsFile})`);
-  else if (h.state === 'invalid') console.log(`Hooks: không đọc được ${settingsFile}`);
-  else console.log(h.events === 0 ? 'Hooks: chưa cài' : `Hooks: đã cài (${h.events}/${HOOK_EVENTS.length} sự kiện)`);
+  if (h.state === 'missing') log(`Hooks: chưa cài (không có ${settingsFile})`);
+  else if (h.state === 'invalid') log(`Hooks: không đọc được ${settingsFile}`);
+  else log(h.events === 0 ? 'Hooks: chưa cài' : `Hooks: đã cài (${h.events}/${HOOK_EVENTS.length} sự kiện)`);
   let port = NaN;
-  try { port = Number(readFileSync(path.join(dataDir(), 'port'), 'utf8').trim()); } catch { /* no file */ }
-  if (!Number.isInteger(port)) console.log('Máy chủ: không có tệp port');
-  else console.log(`Máy chủ: tệp port = ${port}, ${(await isCrowsnest(port)) ? 'đang chạy' : 'không phản hồi'}`);
+  try { port = Number(readFileSync(path.join(d.dataDir, 'port'), 'utf8').trim()); } catch { /* no file */ }
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) log('Máy chủ: không có tệp port');
+  else log(`Máy chủ: tệp port = ${port}, ${(await isCrowsnest(port)) ? 'đang chạy' : 'không phản hồi'}`);
   return 0;
 }
 
@@ -266,7 +328,12 @@ export async function main(argv: string[]): Promise<number> {
       console.log((JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version: string }).version);
       return 0;
     case 'hooks':
-      try { return await runHooks(args.sub!); } catch (e) { console.error(`Lỗi: ${(e as Error).message}`); return 1; }
+      try {
+        return await runHooks(args.sub!, {
+          settingsFile: claudePaths().settingsFile, dataDir: dataDir(), command: args.sub === 'install' ? hookCommand() : null,
+          log: (m) => console.log(m), err: (m) => console.error(m),
+        });
+      } catch (e) { console.error(`Lỗi: ${(e as Error).message}`); return 1; }
     case 'autostart': return runAutostart(args.sub!);
     default: return runStart(args);
   }

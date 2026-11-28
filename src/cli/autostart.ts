@@ -3,22 +3,49 @@ import path from 'node:path';
 
 export const AUTOSTART_FILE = 'crowsnest.cmd';
 
-// Single-quoted PowerShell literal: only the single quote needs doubling.
-const psq = (s: string): string => s.replaceAll("'", "''");
+// Single-quoted PowerShell literal. PowerShell treats the ASCII quote and the typographic quotes
+// U+2018, U+2019, U+201A and U+201B all as quote characters, so every one of them is doubled.
+const psq = (s: string): string => `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c)}'`;
 
-// win32: a .cmd in the user's Startup folder that launches node hidden through PowerShell (no admin, no console window).
-// Paths are fully quoted (spaces); `%` is doubled so cmd does not expand it. Other platforms: null (not supported yet).
+// Quotes one argument for CommandLineToArgvW (what node parses): wraps in double quotes, backslashes before a
+// quote are doubled and the quote is escaped. Windows file names cannot contain `"`, but we stay correct anyway.
+export function winArgQuote(s: string): string {
+  let out = '"';
+  let bs = 0;
+  for (const ch of s) {
+    if (ch === '\\') { bs++; continue; }
+    out += ch === '"' ? '\\'.repeat(bs * 2 + 1) + '"' : '\\'.repeat(bs) + ch;
+    bs = 0;
+  }
+  return `${out}${'\\'.repeat(bs * 2)}"`;
+}
+
+// The PowerShell script the Startup entry runs. Start-Process in Windows PowerShell 5.1 joins -ArgumentList
+// elements with plain spaces and does no quoting, so the path is quoted for argv ourselves (winArgQuote) and
+// then wrapped as a PowerShell literal. `wait` (tests only) keeps the process attached instead of hidden.
+export function autostartScript(nodePath: string, mainPath: string, mode: 'hidden' | 'wait' = 'hidden'): string {
+  const tail = mode === 'hidden' ? '-WindowStyle Hidden' : '-NoNewWindow -Wait';
+  return `Start-Process -FilePath ${psq(nodePath)} -ArgumentList @(${psq(winArgQuote(mainPath))},'--no-open') ${tail}`;
+}
+
+// win32: a .cmd in the user's Startup folder (no admin). It contains ONLY ASCII: a fixed powershell.exe command
+// line plus the script as base64 UTF-16LE (-EncodedCommand), so cmd.exe never sees path characters (no `&^()|<>%`
+// injection, no OEM code page mangling of non-ASCII paths). Other platforms: null (not supported yet).
 export function autostartEntry(
   platform: NodeJS.Platform,
   appData: string,
   nodePath: string,
   mainPath: string,
+  mode: 'hidden' | 'wait' = 'hidden',
 ): { file: string; content: string } | null {
   if (platform !== 'win32') return null;
   const file = path.win32.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', AUTOSTART_FILE);
-  const args = `\\"${psq(mainPath)}\\" --no-open`;
-  const ps = `Start-Process -WindowStyle Hidden -FilePath '${psq(nodePath)}' -ArgumentList '${args}'`;
-  const content = ['@echo off', `powershell -NoProfile -WindowStyle Hidden -Command "${ps.replaceAll('%', '%%')}"`, ''].join('\r\n');
+  const encoded = Buffer.from(autostartScript(nodePath, mainPath, mode), 'utf16le').toString('base64');
+  const content = [
+    '@echo off',
+    `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ${encoded}`,
+    '',
+  ].join('\r\n');
   return { file, content };
 }
 
