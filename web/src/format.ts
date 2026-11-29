@@ -102,3 +102,17 @@ export function modelFamily(id: string | null): ModelFamily {
   if (s.includes('mythos') || s.includes('fable')) return 'fable';
   return 'other';
 }
+
+// Running jobs per session: subagents vs background commands. Sessions with none are absent from the map.
+export function countRunningBySession(
+  jobs: { sessionId: string; kind: string; status: string }[],
+): Map<string, { subagents: number; commands: number }> {
+  const m = new Map<string, { subagents: number; commands: number }>();
+  for (const j of jobs) {
+    if (j.status !== 'running') continue;
+    const c = m.get(j.sessionId) ?? { subagents: 0, commands: 0 };
+    if (j.kind === 'subagent') c.subagents++; else c.commands++;
+    m.set(j.sessionId, c);
+  }
+  return m;
+}

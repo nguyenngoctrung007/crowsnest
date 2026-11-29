@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { baseName, countRunningBySession, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -79,4 +79,18 @@ test('modelFamily maps ids', () => {
     ['claude-mythos-5-2', 'fable'], ['claude-fable-1', 'fable'], ['gpt-4', 'other'], ['', 'other'], [null, 'other'],
   ];
   for (const [id, want] of table) assert.equal(modelFamily(id), want, String(id));
+});
+
+test('countRunningBySession counts only running jobs per session', () => {
+  const m = countRunningBySession([
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'background_command', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'succeeded' },
+    { sessionId: 'b', kind: 'background_command', status: 'failed' },
+    { sessionId: 'c', kind: 'background_command', status: 'running' },
+  ]);
+  assert.deepEqual(m.get('a'), { subagents: 2, commands: 1 });
+  assert.deepEqual(m.get('c'), { subagents: 0, commands: 1 });
+  assert.equal(m.has('b'), false);
 });
