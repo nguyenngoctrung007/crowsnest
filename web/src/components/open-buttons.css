@@ -1,0 +1,9 @@
+.open-buttons { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+.open-group { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); }
+.open-group button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; box-shadow: none; color: var(--muted); padding: 3px var(--s3); border-radius: 4px; font-size: 0.8125rem; font-weight: 500; white-space: nowrap; }
+.open-group button:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
+.open-group button:disabled { opacity: .55; cursor: default; }
+.open-group button svg { flex: none; }
+.open-status { font-size: 0.8125rem; color: var(--muted); min-height: 1.2em; }
+.open-status.ok { color: var(--c-succeeded-fg); }
+.open-status.fail { color: var(--c-failed-fg); }

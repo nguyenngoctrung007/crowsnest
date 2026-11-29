@@ -3,6 +3,7 @@ import { fetchWorkspaces, type Conflict, type Session, type Workspace } from '..
 import './workspaces.css';
 import { Banner } from '../components/Banner.tsx';
 import { Card } from '../components/Card.tsx';
+import { OpenButtons } from '../components/OpenButtons.tsx';
 import { ModelBadge } from '../components/ModelBadge.tsx';
 import { StatusBadge } from '../components/StatusBadge.tsx';
 import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
@@ -46,6 +47,7 @@ function WorktreeNode({ ws, sessions, conflicted }: { ws: Workspace; sessions: S
         {!!ws.behind && <span class="chip sync" title="Số commit remote chưa kéo về">↓{ws.behind}</span>}
         {conflicted && <span class="chip conflict">trùng session</span>}
       </div>
+      <OpenButtons kind="workspace" id={ws.id} />
       {live.length > 0 && <SessionChips sessions={live} />}
       {ended.length > 0 && (
         <details class="wt-ended">
