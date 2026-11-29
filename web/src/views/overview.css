@@ -1,0 +1,27 @@
+/* Overview view + topbar extras (shared CSS is frozen; view-only rules live here). */
+.overview { display: flex; flex-direction: column; gap: var(--s4); }
+.overview > .kpi-row, .overview > .banner { margin: 0; }
+.topbar-today { font-size: 0.8125rem; color: var(--muted); font-variant-numeric: tabular-nums; padding: var(--s3) 0; }
+.brand { white-space: nowrap; }
+
+.waiting-row { display: flex; align-items: center; gap: var(--s2) var(--s3); flex-wrap: wrap; }
+.waiting-name { font-weight: 650; max-width: 24ch; }
+.waiting-reason { flex: 1 1 12ch; min-width: 0; }
+.waiting-time { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.waiting-model { margin-left: auto; }
+
+.session-card { display: flex; flex-direction: column; gap: var(--s2); }
+.session-card-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.session-card-title { font-weight: 650; color: var(--text); text-decoration: none; min-width: 0; flex: 0 1 auto; }
+.session-card-title:hover { color: var(--accent); }
+.session-card-model { margin-left: auto; flex: none; }
+.session-card-status { display: flex; align-items: center; gap: var(--s2); }
+.session-card .spark { display: block; width: 100%; height: 32px; }
+
+.auto-group { padding: var(--s3) var(--s4); }
+.auto-group > summary { cursor: pointer; }
+.auto-group > .list { margin-top: var(--s2); }
+
+.empty-state { text-align: center; padding: var(--s5) var(--s3); }
+.empty-title { font-size: 1.0625rem; font-weight: 650; margin: 0 0 var(--s1); }
+.empty-state code { font-family: var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteHost, baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { remoteHost, baseName, countRunningBySession, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -89,4 +89,18 @@ test('remoteHost extracts the host of a git remote', () => {
     ['ssh://git@[::1]:22/a/b', '[::1]'], ['https://[2001:db8::1]/a', '[2001:db8::1]'], ['https://host.io/a/b@x', ''], ['https://host.io', 'host.io'],
   ];
   for (const [url, want] of table) assert.equal(remoteHost(url), want, String(url));
+});
+
+test('countRunningBySession counts only running jobs per session', () => {
+  const m = countRunningBySession([
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'background_command', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'succeeded' },
+    { sessionId: 'b', kind: 'background_command', status: 'failed' },
+    { sessionId: 'c', kind: 'background_command', status: 'running' },
+  ]);
+  assert.deepEqual(m.get('a'), { subagents: 2, commands: 1 });
+  assert.deepEqual(m.get('c'), { subagents: 0, commands: 1 });
+  assert.equal(m.has('b'), false);
 });
