@@ -1,9 +1,9 @@
-import type { Job, Session, TimelineEventType } from '../core/model.ts';
+import type { Job, Session, TimelineEventType, Usage } from '../core/model.ts';
 import type { Collector } from '../core/ports.ts';
 import { findConflicts } from '../core/conflicts.ts';
 import type { Price } from './pricing.ts';
 import type { Store } from './store/store.ts';
-import { burnRate, dayBreakdown, groupBy, repoResolver, totals } from './usage.ts';
+import { activityBuckets, burnRate, dayBreakdown, groupBy, repoResolver, totals } from './usage.ts';
 import { jobViews, toEventView } from './views.ts';
 
 // JSON API handlers (GET only). The router in http.ts handles security, methods, SSE and hooks.
@@ -53,7 +53,20 @@ function overview(c: ApiContext): ApiResult {
     jobs: jobViews(c.store, jobs),
     today: today(c, now),
     conflicts: findConflicts(all, c.store.listWorkspaces()),
+    activity: activity(c, sessions, now),
   });
+}
+
+// Per live session: burn rate and 5-minute buckets over the last hour. One query covers all sessions.
+function activity(c: ApiContext, sessions: Session[], now: number): Record<string, { burnRate: number; buckets: number[] }> {
+  const live = sessions.filter((s) => s.status !== 'ended');
+  const bySession = new Map<string, Usage[]>(live.map((s) => [s.id, []]));
+  for (const r of c.store.usageRows({ from: now - HOUR, to: now + 1 })) bySession.get(r.sessionId)?.push(r);
+  // fromEntries defines own properties, so a session id such as "__proto__" cannot touch the prototype
+  return Object.fromEntries(live.map((s) => {
+    const rows = bySession.get(s.id)!;
+    return [s.id, { burnRate: burnRate(rows, now), buckets: activityBuckets(rows, now) }];
+  }));
 }
 
 // Totals for the current calendar day in the configured zone. A day is at most 25 h long,

@@ -102,6 +102,19 @@ export function burnRate(rows: Usage[], now: number, windowMs = 3_600_000): numb
   return tokens / (windowMs / 3_600_000);
 }
 
+// Headline tokens per bucket over the last buckets * bucketMs (oldest first, newest bucket ends at now).
+// Rows outside (now - buckets * bucketMs, now] are ignored.
+export function activityBuckets(rows: Usage[], now: number, buckets = 12, bucketMs = 300_000): number[] {
+  const out = new Array<number>(buckets).fill(0);
+  const span = buckets * bucketMs;
+  for (const r of rows) {
+    if (r.timestamp > now || r.timestamp <= now - span) continue;
+    const age = now - r.timestamp;
+    out[buckets - 1 - Math.floor(age / bucketMs)]! += headlineOf(r);
+  }
+  return out;
+}
+
 export interface DayBreakdown { day: string; totals: UsageTotals; series: { key: string; totals: UsageTotals }[] }
 
 const MAX_DAYS = 400;
