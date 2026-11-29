@@ -1,0 +1,9 @@
+/* Usage view only. Shared chart/legend/table classes live in styles/components.css. */
+.chart .gridline { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .seg:hover { opacity: .8; }
+.chart-note { font-size: 0.8125rem; margin: var(--s2) 0 0; }
+.legend .chip { gap: 0; color: var(--text); }
+/* Table sits flush inside its card: no second border/shadow, bleed to the card edges. */
+.table-wrap.flush { border: 0; box-shadow: none; border-radius: 0; background: transparent; margin: 0 calc(var(--s4) * -1) calc(var(--s4) * -1); }
+.table-wrap.flush th:first-child, .table-wrap.flush td:first-child { padding-left: var(--s4); }
+.table-wrap.flush th:last-child, .table-wrap.flush td:last-child { padding-right: var(--s4); }

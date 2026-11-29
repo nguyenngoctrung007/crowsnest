@@ -102,3 +102,12 @@ export function modelFamily(id: string | null): ModelFamily {
   if (s.includes('mythos') || s.includes('fable')) return 'fable';
   return 'other';
 }
+
+// Host of a git remote URL ('https://github.com/a/b.git' or 'git@github.com:a/b.git' -> 'github.com'); '' if none.
+export function remoteHost(url: string | null): string {
+  if (!url) return '';
+  const scp = /^[^/@\s]+@([^:/\s]+):/.exec(url);
+  if (scp) return scp[1]!;
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^:/?#]+)/i.exec(url);
+  return m ? m[1]! : '';
+}

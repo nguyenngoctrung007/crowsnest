@@ -17,6 +17,9 @@ export function BarChart({ bars, ariaLabel }: { bars: Bar[]; ariaLabel: string }
 
   return (
     <svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={ariaLabel} preserveAspectRatio="xMidYMid meet">
+      {[0.5, 1].map((f) => (
+        <line key={f} class="gridline" x1={PAD.left} x2={W - PAD.right} y1={H - PAD.bottom - f * innerH} y2={H - PAD.bottom - f * innerH} />
+      ))}
       <line class="axis" x1={PAD.left} x2={W - PAD.right} y1={H - PAD.bottom} y2={H - PAD.bottom} />
       {bars.map((bar, i) => {
         const x = PAD.left + i * slot + (slot - barW) / 2;
@@ -27,7 +30,7 @@ export function BarChart({ bars, ariaLabel }: { bars: Bar[]; ariaLabel: string }
               const h = Math.max(1, (s.value / max) * innerH);
               y -= h;
               return (
-                <rect key={j} class={`seg seg-${s.series % 8}`} x={x} y={y} width={barW} height={h}>
+                <rect key={j} class={`seg fill-series-${s.series % 8}`} x={x} y={y} width={barW} height={h}>
                   <title>{s.title}</title>
                 </rect>
               );

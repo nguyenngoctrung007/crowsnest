@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { remoteHost, baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -79,4 +79,12 @@ test('modelFamily maps ids', () => {
     ['claude-mythos-5-2', 'fable'], ['claude-fable-1', 'fable'], ['gpt-4', 'other'], ['', 'other'], [null, 'other'],
   ];
   for (const [id, want] of table) assert.equal(modelFamily(id), want, String(id));
+});
+
+test('remoteHost extracts the host of a git remote', () => {
+  const table: [string | null, string][] = [
+    [null, ''], ['', ''], ['https://github.com/acme/app.git', 'github.com'], ['https://user:tok@gitlab.com/a/b', 'gitlab.com'],
+    ['git@github.com:acme/app.git', 'github.com'], ['ssh://git@host.example:2222/a/b.git', 'host.example'], ['/local/path/repo', ''],
+  ];
+  for (const [url, want] of table) assert.equal(remoteHost(url), want, String(url));
 });
