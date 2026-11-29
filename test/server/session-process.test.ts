@@ -238,7 +238,10 @@ test('resume command line never runs a claude.cmd planted in the session folder'
     writeFileSync(path.join(planted, 'claude.bat'), '@echo PLANTED %*\r\n');
     writeFileSync(path.join(planted, 'cmd.bat'), '@echo PLANTED %*\r\n');
     writeFileSync(path.join(bin, 'claude.cmd'), '@echo REAL %*\r\n');
-    const env = { ...process.env, PATH: `.;${bin};${process.env.SystemRoot}\\System32` };
+    // Drop every spelling of PATH first: under PowerShell the inherited key is `Path`, and a second `PATH` key
+    // would leave the real one in place.
+    const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH'));
+    env.PATH = `.;${bin};${process.env.SystemRoot}\\System32`;
     const claude = resolveClaude(env, existsSync);
     assert.equal(claude?.toLowerCase(), path.join(bin, 'claude.cmd').toLowerCase());
     const cmd = path.join(process.env.SystemRoot!, 'System32', 'cmd.exe');
