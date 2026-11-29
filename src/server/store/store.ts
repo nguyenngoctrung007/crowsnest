@@ -215,6 +215,10 @@ export class Store {
   }
 
   listWorkspaces(): Workspace[] { return this.#all('SELECT * FROM workspaces ORDER BY id').map(toWorkspace); }
+  getWorkspace(id: string): Workspace | null {
+    const r = this.#get('SELECT * FROM workspaces WHERE id = ?', id);
+    return r ? toWorkspace(r) : null;
+  }
 
   usageRows(range: { from: number; to: number }): (Usage & { workspaceId: string | null })[] {
     return this.#all(`SELECT u.*, s.workspace_id AS workspace_id FROM usage u LEFT JOIN sessions s ON s.id = u.session_id

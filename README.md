@@ -113,15 +113,16 @@ Crow's Nest sees your prompts and tool calls, so the design is conservative.
 - **DNS rebinding and cross-site requests.** Every request must carry a `Host` of `127.0.0.1:<port>` or `localhost:<port>`. An `Origin`, when present, must be that same origin. Requests marked `Sec-Fetch-Site: cross-site` or `same-site` (which includes another local port) are refused. No CORS headers are ever sent.
 - **Strict CSP.** `default-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`, `form-action 'none'`, `base-uri 'none'`, plus `nosniff`, `no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
 - **Hook endpoint is authenticated.** `POST /api/hooks/<agent>` requires a random 256-bit token (`X-Crowsnest-Token`), compared in constant time. The token is generated on first start and stored in `hook-token` in the data directory (mode 0600 where the OS supports it). Hook requests may not carry an `Origin`, must be JSON, and are capped at 64 KB.
-- **Read-only on Claude Code's files.** It only reads `~/.claude` (the sessions registry and project transcripts) and the Claude temp directory (background task output). Exactly two actions write outside Crow's Nest's own data directory: `hooks install` / `hooks uninstall` modify `settings.json` (with a backup), and `autostart enable` writes one file (`crowsnest.cmd`) into the Windows Startup folder (`autostart disable` removes it).
+- **Read-only on Claude Code's files.** It only reads `~/.claude` (the sessions registry and project transcripts) and the Claude temp directory (background task output). Apart from `hooks install` / `hooks uninstall` (below), it never writes to them. Exactly two actions write outside Crow's Nest's own data directory: `hooks install` / `hooks uninstall` modify `settings.json` (with a backup), and `autostart enable` writes one file (`crowsnest.cmd`) into the Windows Startup folder (`autostart disable` removes it).
 - **Session keys are never read.** The `~/.claude/sessions/*.key` files are skipped and never opened.
 - **Secrets are redacted.** Text that is stored or shown is passed through a redactor (provider key formats, tokens, JWTs, PEM private keys, URL passwords, `password=`-style pairs, secret-looking CLI flags), and only snippets of at most 150 characters are stored. Full event detail and job output are read from Claude Code's files on request, not copied into the database.
 - **git without a shell.** git is started with `execFile` (no shell), with `--no-optional-locks`, `core.fsmonitor=false`, `core.untrackedCache=false` and `GIT_OPTIONAL_LOCKS=0`, so a status check does not take locks or rewrite the index. It only runs `rev-parse`, `status` and `config --get`.
+- **Opening a folder is guarded separately.** `POST /api/sessions/<id>/open` and `POST /api/workspaces/<id>/open` start VS Code, Windows Terminal (or PowerShell) or Explorer in the session's or workspace's folder (Windows only). The browser only names the program; the folder is looked up by the server and must be a local, absolute, existing directory (network `\\server\share` paths are refused). It becomes the program's working directory, never a command-line argument, and the program is a fixed executable started without a shell. The request must come from Crow's Nest's own page: an exact `Origin`, `Sec-Fetch-Site: same-origin` when sent, an `X-Crowsnest-Action: open` header, a JSON body of at most 1 KB. At most 5 launches per 10 seconds. Errors never include the path.
 - **Notifications without a shell.** A notification starts `powershell.exe` with a fixed, built-in script (`-EncodedCommand`); the text is passed as JSON on stdin and XML-escaped by the script, never placed on a command line. Text is redacted first, and the click-through link may only point to `http://127.0.0.1:<port>`.
 - **Zero runtime dependencies.** The package has only dev dependencies (TypeScript, Vite, Preact for the web build). The server uses Node's built-in modules, including `node:sqlite`.
 - **No telemetry, no outbound network.** Nothing is sent anywhere. The only network traffic is local, between your browser (and the hook client) and `127.0.0.1`.
 
-The API is GET-only apart from the hook endpoint. Phase 1 has no way to control a session.
+The API is GET-only apart from the hook endpoint and the two open endpoints. Crow's Nest cannot control a session: it can open a folder in another program, but it never types into, resumes or stops an agent.
 
 ## Data and cleanup
 
@@ -158,6 +159,6 @@ For the big picture of the code see [docs/architecture.md](docs/architecture.md)
 
 ## Roadmap
 
-- Phase 2, control: send a message to a session, stop it, open it in your editor.
+- Phase 2, control: send a message to a session, stop it, resume it.
 - Adapters for other agents (Codex, Gemini CLI, Cursor). The core model and ports are agent-agnostic; see [Adding a new agent adapter](docs/architecture.md#adding-a-new-agent-adapter).
 - Multi-machine.

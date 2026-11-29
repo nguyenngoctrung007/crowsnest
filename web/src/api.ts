@@ -58,3 +58,25 @@ export function fetchUsageDays(o: { from: number; to: number; split: 'workspace'
   const q = new URLSearchParams({ from: String(Math.floor(o.from)), to: String(Math.floor(o.to)), groupBy: 'day', split: o.split });
   return getJson<{ days: UsageDay[] }>(`/api/usage?${q}`, signal);
 }
+
+export type OpenTarget = 'vscode' | 'terminal' | 'explorer';
+
+// Ask the local server to open a session's / workspace's folder. Never throws: failures map to { ok: false, error }.
+export async function openIn(kind: 'session' | 'workspace', id: string, target: OpenTarget): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await fetch(`/api/${kind === 'session' ? 'sessions' : 'workspaces'}/${enc(id)}/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Crowsnest-Action': 'open' },
+      body: JSON.stringify({ target }),
+    });
+    if (res.status === 204) return { ok: true };
+    let error = 'error';
+    try {
+      const j = (await res.json()) as { error?: unknown };
+      if (typeof j.error === 'string') error = j.error;
+    } catch { /* non-JSON body */ }
+    return { ok: false, error };
+  } catch {
+    return { ok: false, error: 'network' };
+  }
+}

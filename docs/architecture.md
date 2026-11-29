@@ -96,7 +96,9 @@ Precedence rules, as implemented:
 
 ## Server and API
 
-`src/server/http.ts` binds `127.0.0.1`, applies the checks in `security.ts` (Host, Origin, Sec-Fetch-Site, CSP headers, hook token) and routes. `routes.ts` holds the JSON handlers. All are GET except the hook endpoint.
+`src/server/http.ts` binds `127.0.0.1`, applies the checks in `security.ts` (Host, Origin, Sec-Fetch-Site, CSP headers, hook token) and routes. `routes.ts` holds the JSON handlers. All are GET except the hook endpoint and the open endpoints.
+
+`src/server/open.ts` serves `POST /api/sessions/:id/open` and `POST /api/workspaces/:id/open` (body `{"target":"vscode"|"terminal"|"explorer"}`, 204 on launch). It is the only code that starts a program on the user's behalf, so it is kept narrow: the folder comes from the store (`session.cwd`, `workspace.path`), must be drive-absolute, not UNC, existing and a directory, and is passed only as the child's `cwd`, never in argv. The executable is a fixed path built from drive-absolute `LOCALAPPDATA` / `ProgramFiles` / `SystemRoot` (others are ignored), spawned detached without a shell. On top of `checkRequest`, the route requires an exact `Origin`, `Sec-Fetch-Site: same-origin` when present, `X-Crowsnest-Action: open` and `Content-Type: application/json` (body at most 1 KB), and a shared limit of 5 launches per 10 s. Errors are generic (`folder missing`, `app not found`, `not supported` off Windows). The `Opener` is injectable through `ServerOptions.opener` so tests never launch anything.
 
 | Route | Returns |
 | --- | --- |
@@ -110,6 +112,7 @@ Precedence rules, as implemented:
 | `GET /api/usage` | Usage; `from`, `to`, `groupBy` (day, workspace, model, session), `split` (workspace or model, with `groupBy=day`) |
 | `GET /api/stream` | Server-sent events with changed records (at most 32 clients) |
 | `POST /api/hooks/:agent` | Hook ingestion; token required, 204 on success |
+| `POST /api/sessions/:id/open`, `POST /api/workspaces/:id/open` | Open the folder in VS Code, a terminal or Explorer; 204 on launch |
 
 Static files for the UI are served from `dist/web` by `static.ts`.
 

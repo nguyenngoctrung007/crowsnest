@@ -9,6 +9,7 @@ import { Card } from '../components/Card.tsx';
 import { Kpi } from '../components/Kpi.tsx';
 import { EventDetail } from '../components/JobOutput.tsx';
 import { JobItem } from '../components/JobItem.tsx';
+import { OpenButtons } from '../components/OpenButtons.tsx';
 import { Meta, ModelTag } from '../components/Meta.tsx';
 import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
 import { StatusBadge } from '../components/StatusBadge.tsx';
@@ -197,6 +198,7 @@ export function SessionDetail({ id }: { id: string }) {
         <span>Bắt đầu {s.startedAt !== null ? relativeAgo(s.startedAt, now) : '—'}</span>
         <span>Hoạt động cuối {s.lastActivityAt !== null ? relativeAgo(s.lastActivityAt, now) : '—'}</span>
       </p>
+      {s.cwd && <OpenButtons kind="session" id={id} />}
       {error && <p class="error" role="alert">{error}</p>}
       {s.status === 'waiting_for_user' && (
         <Banner tone="warning">
