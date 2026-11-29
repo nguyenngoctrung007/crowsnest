@@ -6,7 +6,9 @@ import { Usage } from './views/Usage.tsx';
 import { Workspaces } from './views/Workspaces.tsx';
 import { useRoute, type Route } from './hooks.ts';
 import { startLive, useConnection } from './live.ts';
-import './styles.css';
+import './styles/tokens.css';
+import './styles/base.css';
+import './styles/components.css';
 
 const NAV: { name: Route['name']; href: string; label: string }[] = [
   { name: 'overview', href: '#/', label: 'Tổng quan' },

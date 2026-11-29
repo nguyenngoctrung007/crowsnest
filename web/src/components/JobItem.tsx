@@ -2,7 +2,8 @@ import type { JobView } from '../api.ts';
 import { formatDuration, relativeAgo } from '../format.ts';
 import { sessionHref } from '../hooks.ts';
 import { JobOutput } from './JobOutput.tsx';
-import { Meta, ModelTag } from './Meta.tsx';
+import { Meta } from './Meta.tsx';
+import { ModelBadge } from './ModelBadge.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
 export const JOB_KIND: Record<string, string> = { background_command: 'Lệnh nền', subagent: 'Subagent' };
@@ -20,7 +21,7 @@ export function JobItem({ job, now, sessionLabel, withOutput = false }: {
         <strong class="row-title">{job.description ?? JOB_KIND[job.kind] ?? job.kind}</strong>
         <Meta items={[
           JOB_KIND[job.kind] ?? job.kind,
-          job.model && <ModelTag model={job.model} />,
+          job.model && <ModelBadge model={job.model} />,
           job.exitCode !== null && job.exitCode !== 0 && `mã thoát ${job.exitCode}`,
           duration,
           started !== null && relativeAgo(started, now),

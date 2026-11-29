@@ -90,3 +90,15 @@ export function formatStamp(ms: number): string {
   const p2 = (n: number): string => String(n).padStart(2, '0');
   return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
+
+export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'other';
+
+// 'claude-opus-5-5' -> 'opus'; 'claude-mythos-5-2' -> 'fable'; anything unrecognised (or null) -> 'other'.
+export function modelFamily(id: string | null): ModelFamily {
+  const s = (id ?? '').toLowerCase();
+  if (s.includes('opus')) return 'opus';
+  if (s.includes('sonnet')) return 'sonnet';
+  if (s.includes('haiku')) return 'haiku';
+  if (s.includes('mythos') || s.includes('fable')) return 'fable';
+  return 'other';
+}
