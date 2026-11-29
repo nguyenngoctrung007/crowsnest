@@ -8,3 +8,8 @@
 .table-wrap.flush th:first-child, .table-wrap.flush td:first-child { padding-left: var(--s4); }
 .table-wrap.flush th:last-child, .table-wrap.flush td:last-child { padding-right: var(--s4); }
 .legend .chip.clip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.table td a { overflow-wrap: normal; }
+@media (max-width: 640px) {
+  .col-cache { display: none; } /* cache read stays in the KPI row; keeps the cost column on screen */
+  .table-wrap.flush th, .table-wrap.flush td { padding-left: var(--s2); padding-right: var(--s2); }
+}

@@ -7,7 +7,7 @@
  *   models: --m-{opus|sonnet|haiku|fable|other}-bg / -fg ; chart: --series-0..7, --chart-area
  *
  * LAYOUT (base.css): .stack (vertical gap) .cluster (wrapping row) .page-head (h1 + actions) .section-title(+.count)
- *   .grid-cards (auto-fill min 280px) .kpi-row (auto-fit min 180px) .ellipsis (needs a width-constrained parent) .num .muted .sr-only
+ *   .grid-cards (auto-fill min 260px; .fit = auto-fit for a single row) .kpi-row (auto-fit min 150px) .ellipsis (needs a width-constrained parent) .num .muted .sr-only
  *   Topbar: header.topbar > span.brand + nav > a[aria-current=page] + span.live.on|.off (dot via ::before, text inside)
  *
  * COMPONENTS (preact, web/src/components):
@@ -15,17 +15,18 @@
  *   <Kpi label value sub?>                    -> .kpi > .kpi-label .kpi-value .kpi-sub
  *   <ModelBadge model>                        -> span.badge.model-{family}, title = full id; null model renders nothing
  *   <StatusBadge status inferred?>            -> span.pill.status-*
- *   <Sparkline values label width?=120 height?=28> -> svg.spark role=img (.spark-area + .spark-line, colored by --accent / --chart-area)
- *   <Banner tone='warning'|'danger'|'info'>   -> div.banner.tone-* role=status (h2/ul/a inside are styled)
+ *   <Sparkline values label width?=120 height?=28> -> svg.spark role=img, fills its container width (viewBox stretched, non-scaling stroke)
+ *   <Banner tone='warning'|'danger'|'info' live?=true> -> div.banner.tone-*; role=status unless live={false} (then wrap banners in ONE role=status container)
  *   <Segmented value options onChange label>  -> div.segmented role=group > button[aria-pressed]
  *
  * CLASSES:
  *   Card: .card(.tone-warning|.tone-danger|.interactive) .card-head .card-title .card-actions .card-body ; .group .strip (legacy panels)
  *   Badges: .badge(.model-*) .pill.status-* .inferred .dot(.status-*) .chip .chip-btn[aria-pressed]
  *   Table: .table-wrap > table.table (row borders, hover, tabular-nums; header is NOT sticky; .num = right-aligned numeric cell)
- *   Lists: .list > li.row > .row-main > .row-title + .meta ; .list.nested ; .tree/.tree-node ; .timeline
+ *   Lists: .list > li.row > .row-main > [.pill] + .row-lead(.row-title + .stamp) + .row-side(.meta + badge): grid, status column aligned ; .list.nested ; .tree/.tree-node ; .timeline
+ *   .stamp = muted small tabular date/time (SessionStamp)
  *   Misc: .facts > div > dt+dd ; .filters ; .error ; .warn ; pre.output ; .event* ; .session-head ; .viewer
- *   Charts: svg.chart ; .axis ; .tick ; .legend > li > .swatch.bg-series-N (or .seg-N)
+ *   Charts: <BarChart bars ariaLabel formatValue?> -> div.chart-box > svg.chart (measured width, y labels) ; .axis ; .tick ; .legend > li > .swatch.bg-series-N (or .seg-N)
  *     Series colors (N = 0..7), one property each so nothing is outlined by surprise:
  *       .fill-series-N (SVG fill)  .stroke-series-N (SVG stroke)  .bg-series-N (background)  .series-N (only sets --series-color)
  *       .seg-N = legacy alias: fill + background only (no stroke).
@@ -33,23 +34,24 @@
 
 /* Card */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: var(--shadow); padding: var(--s4); min-width: 0; }
-.card.tone-warning { border-color: var(--c-waiting); border-left-width: 3px; }
-.card.tone-danger { border-color: var(--c-failed); border-left-width: 3px; }
+.card.tone-warning { border-left: 3px solid var(--c-waiting); }
+.card.tone-danger { border-left: 3px solid var(--c-failed); }
 .card.interactive:hover { box-shadow: var(--shadow-lg); border-color: var(--border-strong); }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); }
 .card-title { margin: 0; font-size: 0.9375rem; font-weight: 650; min-width: 0; }
 .card-actions { display: flex; gap: var(--s2); align-items: center; }
 .card-body { min-width: 0; }
-.grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s4); }
+.grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--s3); }
+.grid-cards.fit { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); } /* one row: no empty slots */
 .group, .strip { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: var(--shadow); padding: var(--s3) var(--s4); margin: var(--s3) 0; }
 details.group > summary { cursor: pointer; font-weight: 600; }
 
 /* KPI */
-.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s3); margin: 0 0 var(--s4); }
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: var(--s3); margin: 0 0 var(--s4); }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: var(--shadow); padding: var(--s3) var(--s4); min-width: 0; }
 .kpi-label { color: var(--muted); font-size: 0.8125rem; font-weight: 500; }
-.kpi-value { font-size: 1.5rem; font-weight: 650; line-height: 1.25; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.kpi-sub { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.kpi-value { margin-top: 2px; font-size: 1.5rem; font-weight: 650; line-height: 1.25; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.kpi-sub { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Badges */
 .badge, .pill {
@@ -81,21 +83,23 @@ details.group > summary { cursor: pointer; font-weight: 600; }
   border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; line-height: 1.7; white-space: nowrap;
 }
 button.chip { box-shadow: none; cursor: pointer; }
-.chip-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.chip-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }
+button.chip-btn { font-size: 0.8125rem; padding: 2px 10px; border-radius: var(--r-pill); box-shadow: none; color: var(--muted); }
+.chip-btn[aria-pressed="true"] { background: var(--c-info-bg); color: var(--c-info-fg); border-color: var(--c-working); }
+.chip-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--c-info-bg); border-color: var(--c-working); }
 
 /* Banner */
 .banner { border-radius: var(--r); border: 1px solid var(--border); padding: var(--s3) var(--s4); margin: 0 0 var(--s4); }
 .banner h2 { margin: 0 0 var(--s1); }
 .banner ul { margin: 0; padding-left: var(--s4); }
 .banner a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-.banner.tone-warning { background: var(--c-waiting-bg); color: var(--c-waiting-fg); border-color: var(--c-waiting); }
+.banner.tone-warning { background: var(--c-waiting-bg); color: var(--c-waiting-fg); border-color: var(--c-waiting); border-left-width: 4px; }
+.banner.tone-warning .pill.status-waiting { background: var(--surface); }
 .banner.tone-danger { background: var(--c-failed-bg); color: var(--c-failed-fg); border-color: var(--c-failed); }
 .banner.tone-info { background: var(--c-info-bg); color: var(--c-info-fg); border-color: var(--border); }
 
 /* Segmented control */
 .segmented { display: inline-flex; padding: 2px; gap: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); }
-.segmented button { border: 0; background: transparent; box-shadow: none; color: var(--muted); padding: 3px var(--s3); border-radius: 4px; font-weight: 500; }
+.segmented button { border: 0; background: transparent; box-shadow: none; color: var(--muted); padding: 3px var(--s3); border-radius: 4px; font-weight: 500; white-space: nowrap; }
 .segmented button:hover:not(:disabled) { background: transparent; color: var(--text); }
 .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
 
@@ -116,9 +120,22 @@ button.chip { box-shadow: none; cursor: pointer; }
 .list.nested, .timeline.nested { margin-left: var(--s4); }
 .row { padding: var(--s2) 0; border-top: 1px solid var(--border); }
 .row:first-child { border-top: 0; }
-.row-main { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; min-width: 0; }
+.row-main { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: center; min-width: 0; }
+/* Rows with a status pill + .row-lead + .row-side: fixed status column so titles line up, meta pushed right. */
+.row-main:has(> .row-lead) { display: grid; grid-template-columns: 6.75rem minmax(0, 1fr) auto; }
+.row-main:has(> .row-lead) > .pill { justify-self: start; }
+.row-lead { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; }
+.row-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-width: 0; max-width: 100%; }
+@media (max-width: 640px) {
+  .row-main:has(> .row-lead) { grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; }
+  .row-main:has(> .row-lead) > .row-side { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.row-side .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-title { font-weight: 600; color: var(--text); }
-a.row-title { color: var(--accent); }
+a.row-title { color: var(--text); }
+a.row-title:hover { color: var(--accent); }
+.row-title.cmd { font-family: var(--mono); font-size: 0.8125rem; font-weight: 500; }
+.stamp { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .meta { color: var(--muted); font-size: 0.875rem; }
 .meta a { color: var(--accent); }
 .model { font-variant-numeric: tabular-nums; }
@@ -146,15 +163,22 @@ button.event-head:hover:not(:disabled) { background: var(--surface-2); }
 .event-group { border-top: 1px solid var(--border); padding: var(--s1) 0; }
 .event-group > details > summary { cursor: pointer; }
 .viewer { margin-top: var(--s2); }
+.viewer button { font-size: 0.8125rem; padding: 2px 10px; }
+/* Job rows: the output button sits at the end of the row, the output itself below at full width. */
+.row.job { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); }
+.row.job > .row-main { flex: 1 1 20rem; }
+.row.job > .viewer { display: contents; }
+.row.job > .viewer > :not(button):not(span) { flex: 1 0 100%; margin-bottom: 0; }
 pre.output {
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin: var(--s2) 0;
   max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.8125rem/1.45 var(--mono);
 }
 
 /* Charts */
-.chart { width: 100%; height: auto; max-height: 260px; }
+.chart-box { width: 100%; overflow: hidden; }
+.chart { display: block; }
 .chart .axis { stroke: var(--border); stroke-width: 1; }
-.chart .tick { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.chart .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .series-0 { --series-color: var(--series-0); }
 .fill-series-0, .seg-0 { fill: var(--series-0); }
 .stroke-series-0 { stroke: var(--series-0); }
@@ -189,6 +213,11 @@ pre.output {
 .bg-series-7, .seg-7 { background: var(--series-7); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); padding: 0; margin: var(--s2) 0; font-size: 0.8125rem; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
-.spark { display: block; max-width: 100%; }
+.spark { display: block; width: 100%; }
 .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .spark-area { fill: var(--chart-area); stroke: none; }
+
+@media (max-width: 640px) {
+  .card-head { flex-wrap: wrap; }
+  .kpi-row > .kpi:last-child:nth-child(odd) { grid-column: 1 / -1; } /* no orphan half-width tile */
+}

@@ -1,0 +1,134 @@
+{
+  "_comment": "Invented UI demo data, materialized by scripts/screenshot.mjs into a temp Claude home/temp tree with real git repos. Times are minutes before 'now' (negative). Tool results follow 5 s after their call unless 'pending'. 'bg' = background Bash command (exit null = running), 'agent' = subagent (running while no result).",
+  "repos": [
+    {
+      "name": "shop-web", "remote": "https://github.com/demo-org/shop-web.git", "ahead": 2, "behind": 1, "dirty": true,
+      "worktrees": [{ "name": "shop-web-checkout", "branch": "feat/checkout-v2" }]
+    },
+    {
+      "name": "billing-api", "remote": "git@gitlab.com:demo-org/billing-api.git", "dirty": false,
+      "subdirs": ["packages/invoices"]
+    },
+    { "name": "infra-scripts", "dirty": false }
+  ],
+  "sessions": [
+    {
+      "id": "a1a1a1a1-0000-4000-8000-000000000001", "name": "Sửa lỗi đăng nhập SSO", "cwd": "shop-web", "model": "claude-opus-5-5",
+      "registry": { "status": "waiting", "waitingFor": "Cần quyền chạy Bash: npm run db:migrate -- --env staging" },
+      "steps": [
+        { "t": -46, "user": "Người dùng báo không đăng nhập được bằng SSO sau bản phát hành tối qua. Tìm nguyên nhân và sửa giúp." },
+        { "t": -45.5, "assistant": "Mình sẽ xem log và luồng callback SSO trước.", "tools": [{ "name": "Grep", "input": { "pattern": "sso/callback", "path": "src" } }], "usage": [3200, 410, 18000, 0] },
+        { "t": -44, "assistant": "Callback đọc state từ cookie đã đổi tên. Đọc file cấu hình session.", "tools": [{ "name": "Read", "input": { "file_path": "src/auth/session.ts" } }], "usage": [900, 380, 0, 21000] },
+        { "t": -40, "assistant": "Tìm thấy: cookie `sso_state` bị đặt SameSite=Strict nên bị chặn khi IdP redirect về. Sửa thành Lax.", "tools": [{ "name": "Edit", "input": { "file_path": "src/auth/session.ts", "old_string": "sameSite: 'strict'", "new_string": "sameSite: 'lax'" } }], "usage": [1100, 920, 0, 23000] },
+        { "t": -30, "assistant": "Chạy test xác thực trong nền.", "tools": [{ "name": "Bash", "input": { "command": "npm run test:auth", "run_in_background": true }, "bg": { "id": "bgauth01", "output": "> shop-web@4.2.0 test:auth\n> vitest run src/auth\n\n ✓ src/auth/session.test.ts (12)\n ✓ src/auth/sso.test.ts (8)\n\n Test Files  2 passed (2)\n      Tests  20 passed (20)\n", "exit": 0 } }], "usage": [700, 260, 0, 24000] },
+        { "t": -12, "user": "Test qua rồi. Chạy migration cho staging luôn nhé." },
+        { "t": -11, "assistant": "Cần chạy migration thêm cột `sso_state_v2`. Đang xin quyền chạy lệnh.", "tools": [{ "name": "Bash", "input": { "command": "npm run db:migrate -- --env staging" }, "pending": true }], "usage": [1500, 340, 0, 26000] }
+      ],
+      "burst": { "from": -46, "to": -11, "every": 3, "tokens": 900 }
+    },
+    {
+      "id": "b2b2b2b2-0000-4000-8000-000000000002", "name": "Viết lại toàn bộ luồng thanh toán và đồng bộ trạng thái đơn hàng với kho hàng theo thời gian thực", "cwd": "shop-web-checkout", "model": "claude-opus-5-5",
+      "registry": { "status": "busy" },
+      "steps": [
+        { "t": -58, "user": "Bắt đầu phase 2 của checkout v2: đồng bộ tồn kho realtime." },
+        { "t": -57, "assistant": "Mình chia việc: một subagent khảo sát API kho, mình viết lớp đồng bộ.", "tools": [{ "name": "Agent", "input": { "description": "Khảo sát API kho và webhook", "prompt": "Đọc docs/inventory-api.md" }, "agent": true }], "usage": [4200, 650, 30000, 0] },
+        { "t": -20, "assistant": "Chạy dev server để thử webhook.", "tools": [{ "name": "Bash", "input": { "command": "npm run dev -- --port 5174", "run_in_background": true }, "bg": { "id": "bgdev02", "output": "  VITE v8.4.0  ready in 412 ms\n\n  ➜  Local:   http://localhost:5174/\n" } }], "usage": [800, 200, 0, 40000] },
+        { "t": -1, "assistant": "Đang viết `InventorySync` với hàng đợi retry.", "tools": [{ "name": "Write", "input": { "file_path": "src/checkout/inventory-sync.ts", "content": "export class InventorySync {}" } }], "usage": [1200, 1800, 0, 52000] }
+      ],
+      "burst": { "from": -57, "to": -1, "every": 2, "tokens": 2600, "wave": true }
+    },
+    {
+      "id": "c3c3c3c3-0000-4000-8000-000000000003", "name": "Viết test cho module hóa đơn", "cwd": "billing-api/packages/invoices", "model": "claude-sonnet-5-5",
+      "registry": { "status": "busy" },
+      "steps": [
+        { "t": -35, "user": "Tăng độ phủ test cho packages/invoices lên trên 90%." },
+        { "t": -34, "assistant": "Chạy coverage hiện tại ở chế độ watch.", "tools": [{ "name": "Bash", "input": { "command": "npm test -- --coverage --watch", "run_in_background": true }, "bg": { "id": "bgcov03", "output": "PASS src/invoice.test.ts\nPASS src/tax.test.ts\n\nCoverage: 71.4% statements\nWatching for changes...\n" } }], "usage": [2100, 300, 12000, 0] },
+        { "t": -2, "assistant": "Thêm test cho làm tròn thuế VAT.", "tools": [{ "name": "Edit", "input": { "file_path": "src/tax.test.ts", "old_string": "", "new_string": "it('rounds VAT', ...)" } }], "usage": [600, 700, 0, 15000] }
+      ],
+      "burst": { "from": -34, "to": -2, "every": 4, "tokens": 1200 }
+    },
+    {
+      "id": "d4d4d4d4-0000-4000-8000-000000000004", "name": "Tối ưu truy vấn báo cáo doanh thu", "cwd": "billing-api", "model": "claude-haiku-4-5",
+      "registry": { "status": "busy" },
+      "steps": [
+        { "t": -22, "user": "Báo cáo doanh thu tháng chạy mất 40 giây, tối ưu giúp." },
+        { "t": -21, "assistant": "Xem kế hoạch truy vấn.", "tools": [{ "name": "Bash", "input": { "command": "psql -c 'EXPLAIN ANALYZE ...'" } }], "usage": [1500, 200, 8000, 0] },
+        { "t": -3, "assistant": "Thêm index (account_id, issued_at).", "tools": [{ "name": "Edit", "input": { "file_path": "db/migrations/0042_idx.sql", "old_string": "", "new_string": "CREATE INDEX" } }], "usage": [500, 400, 0, 9000] }
+      ],
+      "burst": { "from": -22, "to": -3, "every": 3, "tokens": 500 }
+    },
+    {
+      "id": "e5e5e5e5-0000-4000-8000-000000000005", "name": "Review PR #142", "cwd": "shop-web", "model": "claude-sonnet-5-5",
+      "registry": { "status": "idle" },
+      "steps": [
+        { "t": -95, "user": "Review PR #142 (đổi thư viện date)." },
+        { "t": -90, "assistant": "PR ổn, có 2 góp ý nhỏ về múi giờ.", "usage": [6000, 900, 20000, 0] }
+      ]
+    },
+    {
+      "id": "f6f6f6f6-0000-4000-8000-000000000006", "name": "Cập nhật README và changelog", "cwd": "billing-api", "model": "claude-haiku-4-5",
+      "registry": { "status": "idle" },
+      "steps": [
+        { "t": -140, "user": "Cập nhật changelog cho v1.8." },
+        { "t": -135, "assistant": "Đã cập nhật CHANGELOG.md.", "usage": [1200, 500, 4000, 0] }
+      ]
+    },
+    {
+      "id": "a7a7a7a7-0000-4000-8000-000000000007", "name": null, "cwd": "infra-scripts", "model": "claude-sonnet-5-5",
+      "registry": { "status": "idle" },
+      "steps": [
+        { "t": -30, "user": "Script backup có chạy được trên Windows không?" },
+        { "t": -28, "assistant": "Được, nhưng cần đổi đường dẫn tạm.", "usage": [900, 300, 3000, 0] }
+      ]
+    },
+    {
+      "id": "b8b8b8b8-0000-4000-8000-000000000008", "name": "Thử nghiệm model mới", "cwd": "infra-scripts", "model": "claude-fable-5",
+      "registry": { "status": "idle" },
+      "steps": [
+        { "t": -400, "user": "Tóm tắt các script trong repo." },
+        { "t": -398, "assistant": "Có 6 script: backup, restore, rotate-logs...", "usage": [2500, 600, 5000, 0] }
+      ]
+    },
+    {
+      "id": "c9c9c9c9-0000-4000-8000-000000000009", "name": "Dịch tài liệu API", "cwd": "billing-api", "model": "claude-sonnet-5-5",
+      "steps": [
+        { "t": -70, "user": "Dịch docs/api.md sang tiếng Việt." },
+        { "t": -38, "assistant": "Xong, đã lưu docs/api.vi.md.", "usage": [8000, 4200, 9000, 0] }
+      ]
+    },
+    {
+      "id": "dadadada-0000-4000-8000-00000000000a", "name": "Chạy lint toàn repo", "cwd": "shop-web", "model": "claude-haiku-4-5",
+      "steps": [
+        { "t": -55, "user": "Chạy lint và sửa lỗi tự động." },
+        { "t": -54, "assistant": "Chạy eslint --fix trong nền.", "tools": [{ "name": "Bash", "input": { "command": "npx eslint . --fix", "run_in_background": true }, "bg": { "id": "bglint10", "output": "src/legacy/cart.js\n  12:5  error  'total' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n", "exit": 1 } }], "usage": [700, 150, 2000, 0] },
+        { "t": -50, "assistant": "Còn 1 lỗi không tự sửa được trong cart.js.", "usage": [400, 120, 0, 2600] }
+      ]
+    },
+    {
+      "id": "ebebebeb-0000-4000-8000-00000000000b", "name": "nightly-dependency-audit", "cwd": "infra-scripts", "model": "claude-haiku-4-5",
+      "registry": { "status": "busy", "kind": "sdk", "entrypoint": "sdk-ts" },
+      "steps": [
+        { "t": -6, "user": "Audit dependencies and open issues for critical CVEs." },
+        { "t": -2, "assistant": "Scanning 3 lockfiles.", "usage": [1800, 200, 3000, 0] }
+      ]
+    }
+  ],
+  "history": {
+    "_comment": "Ended sessions on past days (day = days ago, at 10:00 local + index hours) feeding the 14-day usage chart.",
+    "sessions": [
+      { "day": 1, "cwd": "shop-web", "model": "claude-opus-5-5", "name": "Thiết kế lại trang giỏ hàng", "tokens": 420000 },
+      { "day": 1, "cwd": "billing-api", "model": "claude-sonnet-5-5", "name": "Sửa lỗi xuất PDF", "tokens": 160000 },
+      { "day": 2, "cwd": "shop-web-checkout", "model": "claude-opus-5-5", "name": "Checkout v2 phase 1", "tokens": 610000 },
+      { "day": 3, "cwd": "billing-api", "model": "claude-sonnet-5-5", "name": "Thêm API hoàn tiền", "tokens": 280000 },
+      { "day": 4, "cwd": "infra-scripts", "model": "claude-haiku-4-5", "name": "Script xoay vòng log", "tokens": 90000 },
+      { "day": 5, "cwd": "shop-web", "model": "claude-sonnet-5-5", "name": "Nâng cấp React", "tokens": 350000 },
+      { "day": 6, "cwd": "billing-api", "model": "claude-opus-5-5", "name": "Thiết kế schema hóa đơn", "tokens": 520000 },
+      { "day": 8, "cwd": "shop-web", "model": "claude-sonnet-5-5", "name": "Sửa lỗi tìm kiếm", "tokens": 210000 },
+      { "day": 9, "cwd": "infra-scripts", "model": "claude-fable-5", "name": "Thử nghiệm model mới", "tokens": 120000 },
+      { "day": 10, "cwd": "billing-api", "model": "claude-sonnet-5-5", "name": "Viết tài liệu webhook", "tokens": 180000 },
+      { "day": 11, "cwd": "shop-web", "model": "claude-opus-5-5", "name": "Tối ưu bundle", "tokens": 330000 },
+      { "day": 12, "cwd": "shop-web-checkout", "model": "claude-sonnet-5-5", "name": "Prototype checkout v2", "tokens": 260000 },
+      { "day": 13, "cwd": "billing-api", "model": "claude-haiku-4-5", "name": "Dọn dẹp test cũ", "tokens": 70000 }
+    ]
+  }
+}

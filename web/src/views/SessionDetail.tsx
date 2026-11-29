@@ -4,6 +4,7 @@ import {
 } from '../api.ts';
 import type { TimelineEventType } from '../../../src/core/model.ts';
 import './session.css';
+import { Banner } from '../components/Banner.tsx';
 import { Card } from '../components/Card.tsx';
 import { Kpi } from '../components/Kpi.tsx';
 import { EventDetail } from '../components/JobOutput.tsx';
@@ -11,7 +12,7 @@ import { JobItem } from '../components/JobItem.tsx';
 import { Meta, ModelTag } from '../components/Meta.tsx';
 import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
 import { StatusBadge } from '../components/StatusBadge.tsx';
-import { formatCost, formatDuration, formatTokens, relativeAgo } from '../format.ts';
+import { baseName, formatCost, formatDuration, formatTokens, relativeAgo } from '../format.ts';
 import { useNow, useRefetch } from '../hooks.ts';
 import { useConnection, useLive } from '../live.ts';
 
@@ -183,7 +184,7 @@ export function SessionDetail({ id }: { id: string }) {
   const u = extra?.usage;
   return (
     <div class="stack session-page">
-      <p><a href="#/">← Tổng quan</a></p>
+      <p class="back"><a href="#/">← Tổng quan</a></p>
       <header class="session-head">
         <h1>{sessionTitle(s)}</h1>
         <SessionStamp session={s} />
@@ -192,12 +193,16 @@ export function SessionDetail({ id }: { id: string }) {
         {s.mode === 'automated' && <span class="chip">Tự động</span>}
       </header>
       <p class="session-sub meta">
-        <span class="ellipsis session-cwd" title={s.cwd ?? ''}>{s.cwd ?? '—'}</span>
+        <span class="session-cwd ellipsis" title={s.cwd ?? undefined}>{s.cwd ? baseName(s.cwd) || s.cwd : '—'}</span>
         <span>Bắt đầu {s.startedAt !== null ? relativeAgo(s.startedAt, now) : '—'}</span>
         <span>Hoạt động cuối {s.lastActivityAt !== null ? relativeAgo(s.lastActivityAt, now) : '—'}</span>
       </p>
       {error && <p class="error" role="alert">{error}</p>}
-      {s.status === 'waiting_for_user' && <p class="banner tone-warning">Đang chờ bạn: {s.waitingReason ?? 'cần phản hồi'}</p>}
+      {s.status === 'waiting_for_user' && (
+        <Banner tone="warning">
+          <p class="waiting-detail"><strong>Đang chờ bạn</strong><span>{s.waitingReason ?? 'cần phản hồi'}</span></p>
+        </Banner>
+      )}
       <div class="kpi-row">
         <Kpi label="Token" value={u ? formatTokens(u.headline) : '—'} sub={u ? `cache đọc ${formatTokens(u.cacheRead)}` : undefined} />
         <Kpi label="Chi phí ước tính" value={u && u.costUsd !== null ? formatCost(u.costUsd) : '—'} />
