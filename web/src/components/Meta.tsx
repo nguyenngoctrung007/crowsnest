@@ -1,5 +1,8 @@
 import type { ComponentChildren } from 'preact';
-import { modelLabel } from '../format.ts';
+import { ModelBadge } from './ModelBadge.tsx';
+
+// Compatibility alias for the old name.
+export { ModelBadge as ModelTag };
 
 // Items joined with " · ", skipping empty ones.
 export function Meta({ items }: { items: (ComponentChildren | null | undefined | false | '')[] }) {
@@ -14,10 +17,4 @@ export function Meta({ items }: { items: (ComponentChildren | null | undefined |
       ))}
     </span>
   );
-}
-
-// Short model label with the full id in a tooltip.
-export function ModelTag({ model }: { model: string | null }) {
-  if (!model) return null;
-  return <span class="model" title={model}>{modelLabel(model)}</span>;
 }

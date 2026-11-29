@@ -90,3 +90,61 @@ export function formatStamp(ms: number): string {
   const p2 = (n: number): string => String(n).padStart(2, '0');
   return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
+
+export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'other';
+
+// 'claude-opus-5-5' -> 'opus'; 'claude-mythos-5-2' -> 'fable'; anything unrecognised (or null) -> 'other'.
+export function modelFamily(id: string | null): ModelFamily {
+  const s = (id ?? '').toLowerCase();
+  if (s.includes('opus')) return 'opus';
+  if (s.includes('sonnet')) return 'sonnet';
+  if (s.includes('haiku')) return 'haiku';
+  if (s.includes('mythos') || s.includes('fable')) return 'fable';
+  return 'other';
+}
+
+// Host of a git remote URL ('https://github.com/a/b.git' or 'git@github.com:a/b.git' -> 'github.com'); '' if none
+// or if the URL is ambiguous (e.g. an '@' after the first '/', which could be userinfo or path): never show userinfo.
+export function remoteHost(url: string | null): string {
+  if (!url) return '';
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^?#]*)/i.exec(url);
+  if (!m) {
+    const scp = /^[^/@\s:]+@([^:/\s@]+):/.exec(url);
+    return scp ? scp[1]! : '';
+  }
+  const rest = m[1]!;
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  if (slash !== -1 && rest.indexOf('@', slash) !== -1 && !authority.includes('@')) return '';
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const host = hostPort.startsWith('[') ? (/^\[[0-9a-f:.]+\]/i.exec(hostPort)?.[0] ?? '') : hostPort.replace(/:\d*$/, '');
+  return /[\s@]/.test(host) ? '' : host;
+}
+
+// Running jobs per session: subagents vs background commands. Sessions with none are absent from the map.
+export function countRunningBySession(
+  jobs: { sessionId: string; kind: string; status: string }[],
+): Map<string, { subagents: number; commands: number }> {
+  const m = new Map<string, { subagents: number; commands: number }>();
+  for (const j of jobs) {
+    if (j.status !== 'running') continue;
+    const c = m.get(j.sessionId) ?? { subagents: 0, commands: 0 };
+    if (j.kind === 'subagent') c.subagents++; else c.commands++;
+    m.set(j.sessionId, c);
+  }
+  return m;
+}
+
+// Comparable form of a filesystem path: forward slashes, lower case, no trailing slash (Windows paths are case-insensitive).
+export function pathKey(p: string): string {
+  return p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+}
+
+// The part of `cwd` below `root` ('packages/invoices'), in cwd's own case; '' when cwd is root, outside it, or null.
+export function subPath(root: string, cwd: string | null): string {
+  if (cwd === null) return '';
+  const r = pathKey(root);
+  const norm = cwd.replace(/[\\/]+/g, '/').replace(/\/$/, '');
+  if (!norm.toLowerCase().startsWith(`${r}/`)) return '';
+  return norm.slice(r.length + 1);
+}

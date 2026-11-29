@@ -9,9 +9,14 @@ const LABELS: Record<string, string> = {
   failed: 'Lỗi',
 };
 
+const TONE: Record<string, string> = {
+  waiting_for_user: 'waiting', working: 'working', running: 'working', idle: 'idle', unknown: 'idle',
+  ended: 'ended', succeeded: 'succeeded', failed: 'failed',
+};
+
 // Session or job status. Always text, never colour alone. `inferred` adds a "~" marker.
 export function StatusBadge({ status, inferred = false }: { status: string; inferred?: boolean }) {
-  const cls = `badge s-${Object.hasOwn(LABELS, status) ? status : 'unknown'}`;
+  const cls = `pill status-${Object.hasOwn(TONE, status) ? TONE[status] : 'idle'}`;
   return (
     <span class={cls}>
       {LABELS[status] ?? status}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { pathKey, subPath, remoteHost, baseName, countRunningBySession, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -71,4 +71,51 @@ test('uniqueLabels keeps adding path segments until labels are unique', () => {
 test('formatStamp gives local dd/MM HH:mm', () => {
   assert.equal(formatStamp(new Date(2026, 10, 28, 14, 5).getTime()), '28/11 14:05');
   assert.equal(formatStamp(new Date(2026, 0, 3, 9, 7).getTime()), '03/01 09:07');
+});
+
+test('modelFamily maps ids', () => {
+  const table: [string | null, string][] = [
+    ['claude-opus-5-5', 'opus'], ['claude-sonnet-5-5', 'sonnet'], ['claude-3-5-haiku-20241022', 'haiku'],
+    ['claude-mythos-5-2', 'fable'], ['claude-fable-1', 'fable'], ['gpt-4', 'other'], ['', 'other'], [null, 'other'],
+  ];
+  for (const [id, want] of table) assert.equal(modelFamily(id), want, String(id));
+});
+
+test('remoteHost extracts the host of a git remote', () => {
+  const table: [string | null, string][] = [
+    [null, ''], ['', ''], ['https://github.com/acme/app.git', 'github.com'], ['https://user:tok@gitlab.com/a/b', 'gitlab.com'],
+    ['git@github.com:acme/app.git', 'github.com'], ['ssh://git@host.example:2222/a/b.git', 'host.example'], ['/local/path/repo', ''],
+    ['https://u:p@ss@host.io/x', 'host.io'], ['https://u:pa/ss@host.io/x', ''], ['https://host.io:8443/a/b', 'host.io'],
+    ['ssh://git@[::1]:22/a/b', '[::1]'], ['https://[2001:db8::1]/a', '[2001:db8::1]'], ['https://host.io/a/b@x', ''], ['https://host.io', 'host.io'],
+  ];
+  for (const [url, want] of table) assert.equal(remoteHost(url), want, String(url));
+});
+
+test('countRunningBySession counts only running jobs per session', () => {
+  const m = countRunningBySession([
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'running' },
+    { sessionId: 'a', kind: 'background_command', status: 'running' },
+    { sessionId: 'a', kind: 'subagent', status: 'succeeded' },
+    { sessionId: 'b', kind: 'background_command', status: 'failed' },
+    { sessionId: 'c', kind: 'background_command', status: 'running' },
+  ]);
+  assert.deepEqual(m.get('a'), { subagents: 2, commands: 1 });
+  assert.deepEqual(m.get('c'), { subagents: 0, commands: 1 });
+  assert.equal(m.has('b'), false);
+});
+
+const win = (p: string): string => p.replaceAll('/', String.fromCharCode(92)); // Windows separators
+
+test('pathKey normalizes case and separators', () => {
+  assert.equal(pathKey('C:/Work/Repo/'), pathKey(win('c:/work/repo')));
+  assert.notEqual(pathKey('C:/Work/Repo'), pathKey('C:/Work/Repo2'));
+});
+
+test('subPath returns the part of cwd below root, or empty', () => {
+  assert.equal(subPath(win('C:/Work/api'), win('C:/Work/api/packages/invoices')), 'packages/invoices');
+  assert.equal(subPath('C:/work/API', win('c:/Work/api/Src')), 'Src');
+  assert.equal(subPath('C:/Work/api', 'C:/Work/api'), '');
+  assert.equal(subPath('C:/Work/api', 'C:/Work/api2/x'), '');
+  assert.equal(subPath('C:/Work/api', null), '');
 });

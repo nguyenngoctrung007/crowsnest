@@ -3,10 +3,14 @@ import {
   errorMessage, fetchEvents, fetchSession, type Cursor, type EventView, type JobView, type SessionResp,
 } from '../api.ts';
 import type { TimelineEventType } from '../../../src/core/model.ts';
+import './session.css';
+import { Banner } from '../components/Banner.tsx';
+import { Card } from '../components/Card.tsx';
+import { Kpi } from '../components/Kpi.tsx';
 import { EventDetail } from '../components/JobOutput.tsx';
 import { JobItem } from '../components/JobItem.tsx';
 import { Meta, ModelTag } from '../components/Meta.tsx';
-import { sessionTitle } from '../components/SessionRow.tsx';
+import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
 import { StatusBadge } from '../components/StatusBadge.tsx';
 import { baseName, formatCost, formatDuration, formatTokens, relativeAgo } from '../format.ts';
 import { useNow, useRefetch } from '../hooks.ts';
@@ -24,6 +28,11 @@ const TYPE_LABEL: Record<TimelineEventType, string> = {
   job_started: 'Job bắt đầu', job_ended: 'Job kết thúc', status_changed: 'Trạng thái',
 };
 
+const TYPE_ICON: Record<TimelineEventType, string> = {
+  user_message: '›', assistant_message: '◆', tool_call: '⚙', tool_result: '↩',
+  job_started: '▶', job_ended: '■', status_changed: '●',
+};
+
 const clock = (ts: number): string => new Date(ts).toLocaleTimeString('vi-VN', { hour12: false });
 
 function EventRow({ event: e }: { event: EventView }) {
@@ -31,10 +40,12 @@ function EventRow({ event: e }: { event: EventView }) {
   const head = (
     <>
       <time class="muted" dateTime={new Date(e.timestamp).toISOString()}>{clock(e.timestamp)}</time>
-      <span class={`etype t-${e.type}`}>{TYPE_LABEL[e.type]}</span>
-      {e.toolName && <code>{e.toolName}</code>}
-      {e.durationMs !== null && <span class="muted">{formatDuration(e.durationMs)}</span>}
-      <span class="snippet">{e.snippet ?? ''}</span>
+      <span class={`etype t-${e.type}`}><span class="eicon" aria-hidden="true">{TYPE_ICON[e.type]}</span>{TYPE_LABEL[e.type]}</span>
+      <span class="ebody">
+        {e.toolName && <code>{e.toolName}</code>}
+        {e.durationMs !== null && <span class="muted">{formatDuration(e.durationMs)}</span>}
+        <span class="snippet">{e.snippet ?? ''}</span>
+      </span>
     </>
   );
   return (
@@ -117,13 +128,13 @@ function Timeline({ sessionId, jobs }: { sessionId: string; jobs: Map<string, Jo
   };
 
   return (
-    <section>
-      <h2>Timeline</h2>
+    <Card title="Timeline" class="session-timeline" actions={
       <div class="filters" role="group" aria-label="Lọc theo loại sự kiện">
         {FILTERS.map((f) => (
           <button key={f.id} type="button" class="chip-btn" aria-pressed={active.has(f.id)} onClick={() => toggle(f.id)}>{f.label}</button>
         ))}
       </div>
+    }>
       {error && <p class="error" role="alert">{error}</p>}
       {items.length === 0 && !error && <p class="muted">Chưa có sự kiện.</p>}
       <ol class="timeline">
@@ -141,7 +152,7 @@ function Timeline({ sessionId, jobs }: { sessionId: string; jobs: Map<string, Jo
       </ol>
       {cursor && <button type="button" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Đang tải…' : 'Tải thêm'}</button>}
       {moreError && <p class="error" role="alert">{moreError}</p>}
-    </section>
+    </Card>
   );
 }
 
@@ -172,31 +183,37 @@ export function SessionDetail({ id }: { id: string }) {
   }
   const u = extra?.usage;
   return (
-    <div>
-      <p><a href="#/">← Tổng quan</a></p>
+    <div class="stack session-page">
+      <p class="back"><a href="#/">← Tổng quan</a></p>
       <header class="session-head">
         <h1>{sessionTitle(s)}</h1>
+        <SessionStamp session={s} />
         <StatusBadge status={s.status} inferred={s.statusSource === 'inferred'} />
         <ModelTag model={s.model} />
         {s.mode === 'automated' && <span class="chip">Tự động</span>}
       </header>
+      <p class="session-sub meta">
+        <span class="session-cwd ellipsis" title={s.cwd ?? undefined}>{s.cwd ? baseName(s.cwd) || s.cwd : '—'}</span>
+        <span>Bắt đầu {s.startedAt !== null ? relativeAgo(s.startedAt, now) : '—'}</span>
+        <span>Hoạt động cuối {s.lastActivityAt !== null ? relativeAgo(s.lastActivityAt, now) : '—'}</span>
+      </p>
       {error && <p class="error" role="alert">{error}</p>}
-      {s.status === 'waiting_for_user' && <p class="banner">Đang chờ bạn: {s.waitingReason ?? 'cần phản hồi'}</p>}
-      <dl class="facts">
-        <div><dt>Thư mục</dt><dd title={s.cwd ?? ''}>{baseName(s.cwd) || '—'}</dd></div>
-        <div><dt>Bắt đầu</dt><dd>{s.startedAt !== null ? relativeAgo(s.startedAt, now) : '—'}</dd></div>
-        <div><dt>Hoạt động cuối</dt><dd>{s.lastActivityAt !== null ? relativeAgo(s.lastActivityAt, now) : '—'}</dd></div>
-        <div><dt>Phiên bản</dt><dd>{s.agentVersion ?? '—'}</dd></div>
-        {u && <div><dt>Token</dt><dd>{formatTokens(u.headline)} <span class="muted">(cache đọc {formatTokens(u.cacheRead)})</span></dd></div>}
-        {u && <div><dt>Chi phí</dt><dd>{u.costUsd === null ? '—' : `${formatCost(u.costUsd)} ước tính`}</dd></div>}
-        {extra && <div><dt>Tốc độ</dt><dd>{formatTokens(extra.burnRate)} token/giờ</dd></div>}
-      </dl>
-      <section>
-        <h2>Job và subagent <span class="count">({jobList.length})</span></h2>
+      {s.status === 'waiting_for_user' && (
+        <Banner tone="warning">
+          <p class="waiting-detail"><strong>Đang chờ bạn</strong><span>{s.waitingReason ?? 'cần phản hồi'}</span></p>
+        </Banner>
+      )}
+      <div class="kpi-row">
+        <Kpi label="Token" value={u ? formatTokens(u.headline) : '—'} sub={u ? `cache đọc ${formatTokens(u.cacheRead)}` : undefined} />
+        <Kpi label="Chi phí ước tính" value={u && u.costUsd !== null ? formatCost(u.costUsd) : '—'} />
+        <Kpi label="Tốc độ" value={extra ? formatTokens(extra.burnRate) : '—'} sub="token/giờ" />
+        <Kpi label="Phiên bản" value={s.agentVersion ?? '—'} />
+      </div>
+      <Card title={<>Job và subagent <span class="count">({jobList.length})</span></>}>
         {jobList.length === 0 ? <p class="muted">Không có job.</p> : (
           <ul class="list">{jobList.map((j) => <JobItem key={j.id} job={j} now={now} withOutput />)}</ul>
         )}
-      </section>
+      </Card>
       <Timeline sessionId={id} jobs={jobs} />
     </div>
   );

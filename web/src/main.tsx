@@ -5,8 +5,11 @@ import { SessionDetail } from './views/SessionDetail.tsx';
 import { Usage } from './views/Usage.tsx';
 import { Workspaces } from './views/Workspaces.tsx';
 import { useRoute, type Route } from './hooks.ts';
-import { startLive, useConnection } from './live.ts';
-import './styles.css';
+import { formatTokens } from './format.ts';
+import { startLive, useConnection, useToday } from './live.ts';
+import './styles/tokens.css';
+import './styles/base.css';
+import './styles/components.css';
 
 const NAV: { name: Route['name']; href: string; label: string }[] = [
   { name: 'overview', href: '#/', label: 'Tổng quan' },
@@ -21,16 +24,18 @@ const TITLES: Record<Route['name'], string> = {
 function App() {
   const route = useRoute();
   const { connected } = useConnection();
+  const today = useToday();
   const current = route.name === 'session' ? 'overview' : route.name;
   useEffect(() => { document.title = `${TITLES[route.name]} · Crow's Nest`; }, [route.name]);
   return (
     <>
       <header class="topbar">
-        <span class="brand">Crow's Nest</span>
+        <span class="brand"><span aria-hidden="true">⛵</span> Crow's Nest</span>
         <nav aria-label="Chính">
           {NAV.map((n) => <a key={n.name} href={n.href} aria-current={current === n.name ? 'page' : undefined}>{n.label}</a>)}
         </nav>
-        <span class={connected ? 'live on' : 'live off'} role="status">{connected ? '● live' : '○ mất kết nối, đang thử lại'}</span>
+        {today && <span class="topbar-today" title="Token hôm nay">{formatTokens(today.headline)} token hôm nay</span>}
+        <span class={connected ? 'live on' : 'live off'} role="status">{connected ? 'Live' : 'Mất kết nối'}</span>
       </header>
       <main>
         {route.name === 'overview' && <Overview />}

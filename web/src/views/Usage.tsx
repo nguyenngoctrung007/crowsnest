@@ -1,9 +1,13 @@
+import './usage.css';
 import { useEffect, useState } from 'preact/hooks';
 import {
   errorMessage, fetchOverview, fetchUsage, fetchUsageDays, fetchWorkspaces, type UsageDay, type UsageResp,
 } from '../api.ts';
 import { BarChart, type Bar } from '../components/BarChart.tsx';
-import { ModelTag } from '../components/Meta.tsx';
+import { Card } from '../components/Card.tsx';
+import { Kpi } from '../components/Kpi.tsx';
+import { ModelBadge } from '../components/ModelBadge.tsx';
+import { Segmented } from '../components/Segmented.tsx';
 import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
 import { formatCost, formatTokens, modelLabel, uniqueLabels } from '../format.ts';
 import { sessionHref } from '../hooks.ts';
@@ -36,23 +40,25 @@ function TopSessions({ rows }: { rows: UsageResp['groups'] }) {
   const live = useLive();
   if (rows.length === 0) return <p class="muted">Chưa có dữ liệu.</p>;
   return (
-    <table>
-      <thead><tr><th scope="col">Session</th><th scope="col">Model</th><th scope="col" class="num">Token</th><th scope="col" class="num">Cache đọc</th><th scope="col" class="num">Chi phí</th></tr></thead>
-      <tbody>
-        {rows.map((r) => {
-          const s = live.sessions.get(r.key);
-          return (
-            <tr key={r.key}>
-              <td><a href={sessionHref(r.key)} title={r.key.slice(0, 8)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a>{s && <>{' '}<SessionStamp session={s} /></>}</td>
-              <td>{s?.model ? <ModelTag model={s.model} /> : '—'}</td>
-              <td class="num">{formatTokens(r.totals.headline)}</td>
-              <td class="num">{formatTokens(r.totals.cacheRead)}</td>
-              <td class="num">{r.totals.costUsd === null ? '—' : formatCost(r.totals.costUsd)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div class="table-wrap flush">
+      <table class="table">
+        <thead><tr><th scope="col">Session</th><th scope="col">Model</th><th scope="col" class="num">Token</th><th scope="col" class="num col-cache">Cache đọc</th><th scope="col" class="num">Chi phí</th></tr></thead>
+        <tbody>
+          {rows.map((r) => {
+            const s = live.sessions.get(r.key);
+            return (
+              <tr key={r.key}>
+                <td><a href={sessionHref(r.key)} title={r.key.slice(0, 8)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a>{s && <>{' '}<SessionStamp session={s} /></>}</td>
+                <td>{s?.model ? <ModelBadge model={s.model} /> : '—'}</td>
+                <td class="num">{formatTokens(r.totals.headline)}</td>
+                <td class="num col-cache">{formatTokens(r.totals.cacheRead)}</td>
+                <td class="num">{r.totals.costUsd === null ? '—' : formatCost(r.totals.costUsd)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -87,7 +93,11 @@ export function Usage() {
       (e: unknown) => { if (!ac.signal.aborted) setError(errorMessage(e)); },
     );
     Promise.all([fetchOverview(ac.signal), fetchWorkspaces(ac.signal)]).then(
-      ([o, w]) => { store.seedSessions(o.sessions); store.seedWorkspaces(w.workspaces); setNamesError(null); },
+      ([o, w]) => {
+        store.seedSessions([...Object.values(w.sessionsByWorkspace).flat(), ...o.sessions]);
+        store.seedWorkspaces(w.workspaces);
+        setNamesError(null);
+      },
       (e: unknown) => { if (!ac.signal.aborted) setNamesError(errorMessage(e)); },
     );
     return () => ac.abort();
@@ -116,26 +126,29 @@ export function Usage() {
   const grand = top?.totals;
 
   return (
-    <div>
-      <h1>Usage</h1>
+    <div class="stack">
+      <div class="page-head"><h1>Usage</h1></div>
       {error && <p class="error" role="alert">Không tải được dữ liệu: {error}</p>}
       {namesError && <p class="muted" role="status">Không tải được tên session và workspace: {namesError}</p>}
-      <div class="filters" role="group" aria-label="Chia theo">
-        <button type="button" class="chip-btn" aria-pressed={split === 'repo'} onClick={() => setSplit('repo')}>Theo repo</button>
-        <button type="button" class="chip-btn" aria-pressed={split === 'model'} onClick={() => setSplit('model')}>Theo model</button>
+      <div class="kpi-row">
+        <Kpi label="Tổng token (30 ngày)" value={grand ? formatTokens(grand.headline) : '—'} sub="input + output + cache ghi" />
+        <Kpi label="Cache đọc" value={grand ? formatTokens(grand.cacheRead) : '—'} sub="tính riêng" />
+        <Kpi label="Chi phí ước tính" value={grand ? formatCost(grand.costUsd) : '—'} sub="30 ngày" />
       </div>
-      <section>
-        <h2>Token theo ngày ({DAYS} ngày)</h2>
+      <Card
+        title={`Token theo ngày (${DAYS} ngày)`}
+        actions={<Segmented label="Chia theo" value={split} onChange={setSplit} options={[{ value: 'repo', label: 'Theo repo' }, { value: 'model', label: 'Theo model' }]} />}
+      >
         {days === null ? (error ? <p class="muted">Không có dữ liệu để vẽ biểu đồ.</p> : <p class="muted">Đang tải…</p>) : days.length === 0 ? (
           <p class="muted">Chưa có dữ liệu.</p>
         ) : (
           <>
-            <BarChart bars={bars} ariaLabel={`Token mỗi ngày, chia theo ${split === 'model' ? 'model' : 'repo'}. Cao nhất ${formatTokens(maxDay)} token một ngày. Xem bảng dữ liệu bên dưới.`} />
-            <p class="muted">Cao nhất: {formatTokens(maxDay)} token/ngày. Token = input + output + cache ghi; cache đọc tính riêng.</p>
+            <BarChart bars={bars} formatValue={formatTokens} ariaLabel={`Token mỗi ngày, chia theo ${split === 'model' ? 'model' : 'repo'}. Cao nhất ${formatTokens(maxDay)} token một ngày. Xem bảng dữ liệu bên dưới.`} />
+            <p class="muted chart-note">Cao nhất: {formatTokens(maxDay)} token/ngày. Token = input + output + cache ghi; cache đọc tính riêng.</p>
             <ul class="legend">
-              {legend.map((l, i) => <li key={i}><span class={`swatch seg-${i % 8}`} aria-hidden="true" /> {l}</li>)}
+              {legend.map((l, i) => <li key={i} class="chip clip" title={l}><span class={`swatch bg-series-${i % 8}`} aria-hidden="true" />{' '}{l}</li>)}
             </ul>
-            <table class="sr-only">
+            <div class="sr-only"><table>
               <caption>Token theo ngày</caption>
               <thead><tr><th scope="col">Ngày</th>{legend.map((l, i) => <th key={i} scope="col">{l}</th>)}</tr></thead>
               <tbody>
@@ -143,20 +156,13 @@ export function Usage() {
                   <tr key={d.day}><th scope="row">{d.day}</th>{d.values.map((v, i) => <td key={i}>{formatTokens(v)}</td>)}</tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </>
         )}
-      </section>
-      <section>
-        <h2>Top session (30 ngày)</h2>
-        {grand && (
-          <p>
-            Tổng: <strong>{formatTokens(grand.headline)} token</strong> · cache đọc {formatTokens(grand.cacheRead)} ·{' '}
-            {grand.costUsd === null ? '—' : `${formatCost(grand.costUsd)} ước tính`}
-          </p>
-        )}
+      </Card>
+      <Card title="Top session (30 ngày)">
         {top ? <TopSessions rows={top.groups.slice(0, 10)} /> : <p class="muted">Đang tải…</p>}
-      </section>
+      </Card>
     </div>
   );
 }
