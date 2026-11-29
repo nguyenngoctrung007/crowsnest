@@ -16,7 +16,7 @@ const TONE: Record<string, string> = {
 
 // Session or job status. Always text, never colour alone. `inferred` adds a "~" marker.
 export function StatusBadge({ status, inferred = false }: { status: string; inferred?: boolean }) {
-  const cls = `pill status-${TONE[status] ?? 'idle'}`;
+  const cls = `pill status-${Object.hasOwn(TONE, status) ? TONE[status] : 'idle'}`;
   return (
     <span class={cls}>
       {LABELS[status] ?? status}

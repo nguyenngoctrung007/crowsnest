@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WEB = new URL('../../web/src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 
@@ -10,8 +11,15 @@ function walk(dir: string, ext: RegExp): string[] {
     e.isDirectory() ? walk(join(dir, e.name), ext) : ext.test(e.name) ? [join(dir, e.name)] : []);
 }
 
-test('csp: no style= attribute in web/src tsx', () => {
-  for (const f of walk(WEB, /\.tsx$/)) assert.ok(!/\bstyle\s*=/.test(readFileSync(f, 'utf8')), f);
+const FORBIDDEN = [/\bstyle\s*=/, /\.style\b/, /setAttribute\(\s*['"]style/, /dangerouslySetInnerHTML/, /<style\b/];
+
+test('csp: no inline-style or raw-HTML escape hatches in web/src ts/tsx', () => {
+  const files = walk(WEB, /.tsx?$/);
+  assert.ok(files.length > 5);
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
+    for (const re of FORBIDDEN) assert.ok(!re.test(src), `${f} matches ${re}`);
+  }
 });
 
 // Walks the stylesheet tracking brace nesting; returns offending hex colors found outside :root or dark-scheme @media.

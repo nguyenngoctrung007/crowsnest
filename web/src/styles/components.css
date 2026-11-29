@@ -1,17 +1,34 @@
-/* Shared component classes (direction B). View authors: reuse these, add view-only CSS in your own file.
+/* Shared component classes (direction B). View authors: reuse these, put view-only CSS in your own file.
+ * Never write hex colors outside tokens.css (test enforced); never use style= attributes (CSP).
  *
- * Layout:   .stack  .cluster  .page-head  .section-title(+.count)  .grid-cards  .kpi-row  .ellipsis  .num  .muted  .sr-only
- * Card:     .card (.tone-warning|.tone-danger)  .card-head > .card-title + .card-actions  .card-body  .card.interactive
- * KPI:      .kpi-row > .kpi > .kpi-label + .kpi-value + .kpi-sub
- * Badges:   .badge (generic) ; .badge.model-opus|sonnet|haiku|fable|other ; .pill.status-waiting|working|idle|ended|failed|succeeded
- *           .inferred (the "~" marker) ; .chip (outlined tag) ; .chip.chip-btn[aria-pressed] ; .dot.status-*
- * Banner:   .banner.tone-warning|danger|info  (+ h2, ul, a inside)
- * Segmented:.segmented > button[aria-pressed]
- * Table:    .table (sticky header, row borders; th/td; .num for numeric columns) inside .table-wrap for horizontal scroll
- * Lists:    .list > li.row > .row-main > .row-title + .meta ; .list.nested ; .tree/.tree-node ; .timeline
- * Charts:   svg.chart ; .axis .tick ; .series-0..7 (fill+background+stroke color) ; .seg-0..7 (legacy alias) ;
- *           .legend > li > .swatch.series-N ; .spark (.spark-line .spark-area)
- * Misc:     .facts > div > dt+dd ; .filters ; .error ; .warn ; pre.output ; .event* ; .session-head ; .viewer
+ * TOKENS (tokens.css, auto dark): --bg --surface --surface-2 --border --border-strong --text --muted --accent --on-accent --focus
+ *   --r (10px) --r-sm --r-pill ; --shadow --shadow-lg ; spacing --s1..--s6 = 4,8,12,16,24,32px ; --font --mono
+ *   status: --c-{waiting|working|idle|ended|failed|succeeded} (solid), --c-*-bg, --c-*-fg ; --c-info-bg/-fg
+ *   models: --m-{opus|sonnet|haiku|fable|other}-bg / -fg ; chart: --series-0..7, --chart-area
+ *
+ * LAYOUT (base.css): .stack (vertical gap) .cluster (wrapping row) .page-head (h1 + actions) .section-title(+.count)
+ *   .grid-cards (auto-fill min 280px) .kpi-row (auto-fit min 180px) .ellipsis (needs a width-constrained parent) .num .muted .sr-only
+ *   Topbar: header.topbar > span.brand + nav > a[aria-current=page] + span.live.on|.off (dot via ::before, text inside)
+ *
+ * COMPONENTS (preact, web/src/components):
+ *   <Card title? actions? tone?='default'|'warning'|'danger' class?>  -> section.card > .card-head(h2.card-title + .card-actions) + .card-body
+ *   <Kpi label value sub?>                    -> .kpi > .kpi-label .kpi-value .kpi-sub
+ *   <ModelBadge model>                        -> span.badge.model-{family}, title = full id; null model renders nothing
+ *   <StatusBadge status inferred?>            -> span.pill.status-*
+ *   <Sparkline values label width?=120 height?=28> -> svg.spark role=img (.spark-area + .spark-line, colored by --accent / --chart-area)
+ *   <Banner tone='warning'|'danger'|'info'>   -> div.banner.tone-* role=status (h2/ul/a inside are styled)
+ *   <Segmented value options onChange label>  -> div.segmented role=group > button[aria-pressed]
+ *
+ * CLASSES:
+ *   Card: .card(.tone-warning|.tone-danger|.interactive) .card-head .card-title .card-actions .card-body ; .group .strip (legacy panels)
+ *   Badges: .badge(.model-*) .pill.status-* .inferred .dot(.status-*) .chip .chip-btn[aria-pressed]
+ *   Table: .table-wrap > table.table (row borders, hover, tabular-nums; header is NOT sticky; .num = right-aligned numeric cell)
+ *   Lists: .list > li.row > .row-main > .row-title + .meta ; .list.nested ; .tree/.tree-node ; .timeline
+ *   Misc: .facts > div > dt+dd ; .filters ; .error ; .warn ; pre.output ; .event* ; .session-head ; .viewer
+ *   Charts: svg.chart ; .axis ; .tick ; .legend > li > .swatch.bg-series-N
+ *     Series colors (N = 0..7), one property each so nothing is outlined by surprise:
+ *       .fill-series-N (SVG fill)  .stroke-series-N (SVG stroke)  .bg-series-N (background)  .series-N (only sets --series-color)
+ *       .seg-N = legacy alias: fill + background only (no stroke).
  */
 
 /* Card */
@@ -87,11 +104,11 @@ button.chip { box-shadow: none; cursor: pointer; }
 .table, table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .table th, .table td, table th, table td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); vertical-align: middle; }
 .table th, table th {
-  position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); font-size: 0.75rem; font-weight: 600;
+  background: var(--surface); color: var(--muted); font-size: 0.75rem; font-weight: 600;
   letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap;
 }
 .table tbody tr:last-child td, table tbody tr:last-child td { border-bottom: 0; }
-.table tbody tr:hover td { background: var(--surface-2); }
+.table tbody tr:hover td, table tbody tr:hover td { background: var(--surface-2); }
 .table th.num, .table td.num, th.num, td.num { text-align: right; }
 
 /* Lists */
@@ -138,16 +155,40 @@ pre.output {
 .chart { width: 100%; height: auto; max-height: 260px; }
 .chart .axis { stroke: var(--border); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-.series-0, .seg-0 { fill: var(--series-0); background: var(--series-0); stroke: var(--series-0); }
-.series-1, .seg-1 { fill: var(--series-1); background: var(--series-1); stroke: var(--series-1); }
-.series-2, .seg-2 { fill: var(--series-2); background: var(--series-2); stroke: var(--series-2); }
-.series-3, .seg-3 { fill: var(--series-3); background: var(--series-3); stroke: var(--series-3); }
-.series-4, .seg-4 { fill: var(--series-4); background: var(--series-4); stroke: var(--series-4); }
-.series-5, .seg-5 { fill: var(--series-5); background: var(--series-5); stroke: var(--series-5); }
-.series-6, .seg-6 { fill: var(--series-6); background: var(--series-6); stroke: var(--series-6); }
-.series-7, .seg-7 { fill: var(--series-7); background: var(--series-7); stroke: var(--series-7); }
+.series-0 { --series-color: var(--series-0); }
+.fill-series-0, .seg-0 { fill: var(--series-0); }
+.stroke-series-0 { stroke: var(--series-0); }
+.bg-series-0, .seg-0 { background: var(--series-0); }
+.series-1 { --series-color: var(--series-1); }
+.fill-series-1, .seg-1 { fill: var(--series-1); }
+.stroke-series-1 { stroke: var(--series-1); }
+.bg-series-1, .seg-1 { background: var(--series-1); }
+.series-2 { --series-color: var(--series-2); }
+.fill-series-2, .seg-2 { fill: var(--series-2); }
+.stroke-series-2 { stroke: var(--series-2); }
+.bg-series-2, .seg-2 { background: var(--series-2); }
+.series-3 { --series-color: var(--series-3); }
+.fill-series-3, .seg-3 { fill: var(--series-3); }
+.stroke-series-3 { stroke: var(--series-3); }
+.bg-series-3, .seg-3 { background: var(--series-3); }
+.series-4 { --series-color: var(--series-4); }
+.fill-series-4, .seg-4 { fill: var(--series-4); }
+.stroke-series-4 { stroke: var(--series-4); }
+.bg-series-4, .seg-4 { background: var(--series-4); }
+.series-5 { --series-color: var(--series-5); }
+.fill-series-5, .seg-5 { fill: var(--series-5); }
+.stroke-series-5 { stroke: var(--series-5); }
+.bg-series-5, .seg-5 { background: var(--series-5); }
+.series-6 { --series-color: var(--series-6); }
+.fill-series-6, .seg-6 { fill: var(--series-6); }
+.stroke-series-6 { stroke: var(--series-6); }
+.bg-series-6, .seg-6 { background: var(--series-6); }
+.series-7 { --series-color: var(--series-7); }
+.fill-series-7, .seg-7 { fill: var(--series-7); }
+.stroke-series-7 { stroke: var(--series-7); }
+.bg-series-7, .seg-7 { background: var(--series-7); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); padding: 0; margin: var(--s2) 0; font-size: 0.8125rem; }
-.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; stroke: none; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--series-color, var(--series-6)); }
 .spark { display: block; max-width: 100%; }
 .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .spark-area { fill: var(--chart-area); stroke: none; }

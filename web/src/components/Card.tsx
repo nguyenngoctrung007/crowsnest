@@ -7,10 +7,10 @@ export function Card({ title, actions, children, tone = 'default', class: cls }:
   const classes = ['card', tone !== 'default' && `tone-${tone}`, cls].filter(Boolean).join(' ');
   return (
     <section class={classes}>
-      {(title !== undefined || actions !== undefined) && (
+      {(title != null || actions != null) && (
         <div class="card-head">
-          {title !== undefined && <h2 class="card-title">{title}</h2>}
-          {actions !== undefined && <div class="card-actions">{actions}</div>}
+          {title != null && <h2 class="card-title">{title}</h2>}
+          {actions != null && <div class="card-actions">{actions}</div>}
         </div>
       )}
       <div class="card-body">{children}</div>
