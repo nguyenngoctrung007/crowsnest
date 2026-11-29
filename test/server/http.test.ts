@@ -383,6 +383,28 @@ test('overview includes activity for live sessions only', async () => {
   } finally { await c.close(); }
 });
 
+test('overview includes sessions ended within 24 h (cap 50, newest first), not older', async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
+    const H = 3_600_000;
+    c.store.apply([
+      { kind: 'session', value: session({ id: 'live' }) },
+      { kind: 'session', value: session({ id: 'e3h', status: 'ended', endedAt: now - 3 * H, lastActivityAt: now - 3 * H }) },
+      { kind: 'session', value: session({ id: 'e30h', status: 'ended', endedAt: now - 30 * H, lastActivityAt: now - 30 * H }) },
+    ]);
+    let o = json(await send(c.port, '/api/overview'));
+    assert.deepEqual(o.sessions.map((s: Session) => s.id).sort(), ['e3h', 'live']);
+    c.store.apply(Array.from({ length: 60 }, (_, i) => ({
+      kind: 'session' as const, value: session({ id: `m${i}`, status: 'ended', endedAt: now - 2 * H - i * 1000, lastActivityAt: now - 2 * H - i * 1000 }) })));
+    o = json(await send(c.port, '/api/overview'));
+    const ended = o.sessions.filter((s: Session) => s.status === 'ended');
+    assert.equal(ended.length, 50);
+    assert.equal(ended[0].id, 'm0');
+    assert.ok(o.sessions.some((s: Session) => s.id === 'live'));
+  } finally { await c.close(); }
+});
+
 test('overview, workspaces and usage endpoints', async () => {
   const c = await setup({ tz: 'Asia/Ho_Chi_Minh' });
   try {
@@ -398,7 +420,7 @@ test('overview, workspaces and usage endpoints', async () => {
       { kind: 'usage', value: usage({ timestamp: now - 1000 }) },
     ]);
     const o = json(await send(c.port, '/api/overview'));
-    assert.deepEqual(o.sessions.map((s: Session) => s.id).sort(), ['recent', 's1', 's2']);
+    assert.deepEqual(o.sessions.map((s: Session) => s.id).sort(), ['old', 'recent', 's1', 's2']);
     assert.deepEqual(o.jobs.map((j: Job) => j.id), ['j1']);
     assert.equal(o.jobs[0].model, null);
     assert.equal(o.jobs[0].hasOutput, true);
