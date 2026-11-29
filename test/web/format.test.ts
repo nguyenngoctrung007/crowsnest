@@ -85,6 +85,8 @@ test('remoteHost extracts the host of a git remote', () => {
   const table: [string | null, string][] = [
     [null, ''], ['', ''], ['https://github.com/acme/app.git', 'github.com'], ['https://user:tok@gitlab.com/a/b', 'gitlab.com'],
     ['git@github.com:acme/app.git', 'github.com'], ['ssh://git@host.example:2222/a/b.git', 'host.example'], ['/local/path/repo', ''],
+    ['https://u:p@ss@host.io/x', 'host.io'], ['https://u:pa/ss@host.io/x', ''], ['https://host.io:8443/a/b', 'host.io'],
+    ['ssh://git@[::1]:22/a/b', '[::1]'], ['https://[2001:db8::1]/a', '[2001:db8::1]'], ['https://host.io/a/b@x', ''], ['https://host.io', 'host.io'],
   ];
   for (const [url, want] of table) assert.equal(remoteHost(url), want, String(url));
 });

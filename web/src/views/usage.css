@@ -7,3 +7,4 @@
 .table-wrap.flush { border: 0; box-shadow: none; border-radius: 0; background: transparent; margin: 0 calc(var(--s4) * -1) calc(var(--s4) * -1); }
 .table-wrap.flush th:first-child, .table-wrap.flush td:first-child { padding-left: var(--s4); }
 .table-wrap.flush th:last-child, .table-wrap.flush td:last-child { padding-right: var(--s4); }
+.legend .chip.clip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

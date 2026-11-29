@@ -18,7 +18,7 @@ function WorktreeNode({ ws, sessions, conflicted }: { ws: Workspace; sessions: S
       <div class="wt-head">
         <span class="wt-name" title={ws.path}>{baseName(ws.path) || ws.path}</span>
         {ws.isWorktree && <span class="chip">worktree</span>}
-        {ws.branch && <code class="chip branch">{ws.branch}</code>}
+        {ws.branch && <code class="chip branch clip" title={ws.branch}>{ws.branch}</code>}
         {ws.dirty === true && <span class="chip dirty">có thay đổi</span>}
         {ws.dirty === false && <span class="chip clean">sạch</span>}
         {!!ws.ahead && <span class="chip sync" title="Số commit local chưa đẩy">↑{ws.ahead}</span>}
@@ -31,7 +31,7 @@ function WorktreeNode({ ws, sessions, conflicted }: { ws: Workspace; sessions: S
             <li key={s.id}>
               <StatusBadge status={s.status} inferred={s.statusSource === 'inferred'} />
               <a href={sessionHref(s.id)} title={s.id.slice(0, 8)}>{sessionTitle(s)}</a>
-              {<SessionStamp session={s} />}
+              <SessionStamp session={s} />
               <ModelBadge model={s.model} />
             </li>
           ))}
@@ -101,7 +101,7 @@ export function Workspaces() {
           <Card key={root} title={baseName(root) || root} tone={rc.some((c) => c.level === 'high') ? 'warning' : 'default'}>
             <div class="repo-sub muted">
               <span class="path" title={root}>{root}</span>
-              {host && <span class="chip">{host}</span>}
+              {host && <span class="chip clip" title={host}>{host}</span>}
             </div>
             {rc.length > 0 && <Banner tone={rc.some((c) => c.level === 'high') ? 'warning' : 'info'}>Có {summary(rc)}.</Banner>}
             <ul class="wt-list">

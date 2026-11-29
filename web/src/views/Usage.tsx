@@ -41,23 +41,23 @@ function TopSessions({ rows }: { rows: UsageResp['groups'] }) {
   if (rows.length === 0) return <p class="muted">Chưa có dữ liệu.</p>;
   return (
     <div class="table-wrap flush">
-    <table class="table">
-      <thead><tr><th scope="col">Session</th><th scope="col">Model</th><th scope="col" class="num">Token</th><th scope="col" class="num">Cache đọc</th><th scope="col" class="num">Chi phí</th></tr></thead>
-      <tbody>
-        {rows.map((r) => {
-          const s = live.sessions.get(r.key);
-          return (
-            <tr key={r.key}>
-              <td><a href={sessionHref(r.key)} title={r.key.slice(0, 8)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a>{s && <>{' '}<SessionStamp session={s} /></>}</td>
-              <td>{s?.model ? <ModelBadge model={s.model} /> : '—'}</td>
-              <td class="num">{formatTokens(r.totals.headline)}</td>
-              <td class="num">{formatTokens(r.totals.cacheRead)}</td>
-              <td class="num">{r.totals.costUsd === null ? '—' : formatCost(r.totals.costUsd)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+      <table class="table">
+        <thead><tr><th scope="col">Session</th><th scope="col">Model</th><th scope="col" class="num">Token</th><th scope="col" class="num">Cache đọc</th><th scope="col" class="num">Chi phí</th></tr></thead>
+        <tbody>
+          {rows.map((r) => {
+            const s = live.sessions.get(r.key);
+            return (
+              <tr key={r.key}>
+                <td><a href={sessionHref(r.key)} title={r.key.slice(0, 8)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a>{s && <>{' '}<SessionStamp session={s} /></>}</td>
+                <td>{s?.model ? <ModelBadge model={s.model} /> : '—'}</td>
+                <td class="num">{formatTokens(r.totals.headline)}</td>
+                <td class="num">{formatTokens(r.totals.cacheRead)}</td>
+                <td class="num">{r.totals.costUsd === null ? '—' : formatCost(r.totals.costUsd)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -142,7 +142,7 @@ export function Usage() {
             <BarChart bars={bars} ariaLabel={`Token mỗi ngày, chia theo ${split === 'model' ? 'model' : 'repo'}. Cao nhất ${formatTokens(maxDay)} token một ngày. Xem bảng dữ liệu bên dưới.`} />
             <p class="muted chart-note">Cao nhất: {formatTokens(maxDay)} token/ngày. Token = input + output + cache ghi; cache đọc tính riêng.</p>
             <ul class="legend">
-              {legend.map((l, i) => <li key={i} class="chip"><span class={`swatch bg-series-${i % 8}`} aria-hidden="true" />{' '}{l}</li>)}
+              {legend.map((l, i) => <li key={i} class="chip clip" title={l}><span class={`swatch bg-series-${i % 8}`} aria-hidden="true" />{' '}{l}</li>)}
             </ul>
             <table class="sr-only">
               <caption>Token theo ngày</caption>
