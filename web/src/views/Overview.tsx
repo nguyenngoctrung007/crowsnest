@@ -14,6 +14,7 @@ import { sharedOverview, useConnection, useLive, useToday } from '../live.ts';
 import './overview.css';
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const byActivity = (a: Session, b: Session): number => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0);
 
 type Activity = OverviewResp['activity'];
@@ -119,6 +120,10 @@ export function Overview() {
       working: pick('working'),
       idle: [...pick('idle'), ...pick('unknown')],
       ended: interactive.filter((s) => s.status === 'ended' && (s.endedAt ?? s.lastActivityAt ?? 0) >= now - HOUR).sort(byActivity),
+      recent: interactive.filter((s) => {
+        const at = s.endedAt ?? s.lastActivityAt ?? 0;
+        return s.status === 'ended' && at < now - HOUR && at >= now - DAY;
+      }).sort(byActivity),
       automated: all.filter((s) => s.mode === 'automated' && s.status !== 'ended').sort(byActivity),
     };
   }, [store.version, now]);
@@ -130,7 +135,7 @@ export function Overview() {
   const failed = jobs.length - running;
   const counts = countRunningBySession(jobs);
   const calm = [...groups.idle, ...groups.ended];
-  const empty = groups.waiting.length + groups.working.length + calm.length + groups.automated.length === 0;
+  const empty = groups.waiting.length + groups.working.length + calm.length + groups.recent.length + groups.automated.length === 0;
   const conflicts = summary?.conflicts ?? [];
 
   return (
@@ -180,6 +185,13 @@ export function Overview() {
         <Card title={<>Rảnh &amp; vừa dừng <span class="count">{calm.length}</span></>}>
           <ul class="list">{calm.map((s) => <SessionRow key={s.id} session={s} now={now} />)}</ul>
         </Card>
+      )}
+
+      {groups.recent.length > 0 && (
+        <details class="card auto-group" open={groups.recent.length <= 5}>
+          <summary><h2 class="inline card-title">Gần đây (24 giờ) <span class="count">{groups.recent.length}</span></h2></summary>
+          <ul class="list">{groups.recent.map((s) => <SessionRow key={s.id} session={s} now={now} />)}</ul>
+        </details>
       )}
 
       {groups.automated.length > 0 && (

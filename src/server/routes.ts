@@ -46,7 +46,10 @@ export function intParam(q: URLSearchParams, name: string, def: number | undefin
 function overview(c: ApiContext): ApiResult {
   const now = Date.now();
   const all = c.store.listSessions();
-  const sessions = all.filter((s) => s.status !== 'ended' || (s.endedAt ?? s.lastActivityAt ?? 0) >= now - HOUR);
+  const endedAt = (s: Session): number => s.endedAt ?? s.lastActivityAt ?? 0;
+  const recentlyEnded = all.filter((s) => s.status === 'ended' && endedAt(s) >= now - DAY)
+    .sort((a, b) => endedAt(b) - endedAt(a)).slice(0, 50);
+  const sessions = [...all.filter((s) => s.status !== 'ended'), ...recentlyEnded];
   const jobs = c.store.listActiveJobs(now - HOUR);
   return ok({
     sessions,
