@@ -45,7 +45,7 @@ export function AwayControl() {
       </button>
       {open && (
         <div class="away-pop" id="away-pop" role="group" aria-label="Chế độ vắng mặt">
-          <p class="away-lead">Khi vắng mặt, yêu cầu cấp quyền, câu hỏi và lúc Claude dừng sẽ hiện ở đây để bạn xử lý từ xa.</p>
+          <p class="away-lead">Khi bật, yêu cầu cấp quyền, câu hỏi và lúc Claude xong lượt sẽ hiện trên dashboard này (kèm thông báo Windows), để bạn xử lý ngay mà không phải mở lại cửa sổ Claude Code. Chỉ dùng được trên máy này.</p>
           <Segmented label="Số giờ vắng mặt" value={String(hours)} onChange={(v) => setHours(Number(v))}
             options={HOURS.map((h) => ({ value: String(h), label: `${h} giờ` }))} />
           <div class="away-actions">
