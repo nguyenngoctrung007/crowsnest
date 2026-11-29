@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const WEB = new URL('../../web/src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const WEB = fileURLToPath(new URL('../../web/src', import.meta.url));
 
 function walk(dir: string, ext: RegExp): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -49,4 +49,11 @@ test('css: hex colors only inside :root or dark-scheme blocks', () => {
   for (const f of files) assert.deepEqual(strayHex(readFileSync(f, 'utf8')), [], f);
   assert.deepEqual(strayHex('a { color: #fff; }'), ['a :: color: #fff']);
   assert.deepEqual(strayHex(':root { --x: #fff; } @media (prefers-color-scheme: dark) { :root { --x: #000; } }'), []);
+});
+
+test('css order: .swatch declares no background (series classes color it)', () => {
+  const css = readFileSync(join(WEB, 'styles/components.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const m = /(?:^|\})\s*\.swatch\s*\{([^}]*)\}/.exec(css);
+  assert.ok(m, '.swatch rule exists');
+  assert.ok(!/background/.test(m[1]!));
 });

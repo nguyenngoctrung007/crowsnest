@@ -25,7 +25,7 @@
  *   Table: .table-wrap > table.table (row borders, hover, tabular-nums; header is NOT sticky; .num = right-aligned numeric cell)
  *   Lists: .list > li.row > .row-main > .row-title + .meta ; .list.nested ; .tree/.tree-node ; .timeline
  *   Misc: .facts > div > dt+dd ; .filters ; .error ; .warn ; pre.output ; .event* ; .session-head ; .viewer
- *   Charts: svg.chart ; .axis ; .tick ; .legend > li > .swatch.bg-series-N
+ *   Charts: svg.chart ; .axis ; .tick ; .legend > li > .swatch.bg-series-N (or .seg-N)
  *     Series colors (N = 0..7), one property each so nothing is outlined by surprise:
  *       .fill-series-N (SVG fill)  .stroke-series-N (SVG stroke)  .bg-series-N (background)  .series-N (only sets --series-color)
  *       .seg-N = legacy alias: fill + background only (no stroke).
@@ -188,7 +188,7 @@ pre.output {
 .stroke-series-7 { stroke: var(--series-7); }
 .bg-series-7, .seg-7 { background: var(--series-7); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); padding: 0; margin: var(--s2) 0; font-size: 0.8125rem; }
-.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--series-color, var(--series-6)); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .spark { display: block; max-width: 100%; }
 .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .spark-area { fill: var(--chart-area); stroke: none; }
