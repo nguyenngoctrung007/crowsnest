@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteHost, baseName, countRunningBySession, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { pathKey, subPath, remoteHost, baseName, countRunningBySession, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -103,4 +103,19 @@ test('countRunningBySession counts only running jobs per session', () => {
   assert.deepEqual(m.get('a'), { subagents: 2, commands: 1 });
   assert.deepEqual(m.get('c'), { subagents: 0, commands: 1 });
   assert.equal(m.has('b'), false);
+});
+
+const win = (p: string): string => p.replaceAll('/', String.fromCharCode(92)); // Windows separators
+
+test('pathKey normalizes case and separators', () => {
+  assert.equal(pathKey('C:/Work/Repo/'), pathKey(win('c:/work/repo')));
+  assert.notEqual(pathKey('C:/Work/Repo'), pathKey('C:/Work/Repo2'));
+});
+
+test('subPath returns the part of cwd below root, or empty', () => {
+  assert.equal(subPath(win('C:/Work/api'), win('C:/Work/api/packages/invoices')), 'packages/invoices');
+  assert.equal(subPath('C:/work/API', win('c:/Work/api/Src')), 'Src');
+  assert.equal(subPath('C:/Work/api', 'C:/Work/api'), '');
+  assert.equal(subPath('C:/Work/api', 'C:/Work/api2/x'), '');
+  assert.equal(subPath('C:/Work/api', null), '');
 });

@@ -134,3 +134,17 @@ export function countRunningBySession(
   }
   return m;
 }
+
+// Comparable form of a filesystem path: forward slashes, lower case, no trailing slash (Windows paths are case-insensitive).
+export function pathKey(p: string): string {
+  return p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+}
+
+// The part of `cwd` below `root` ('packages/invoices'), in cwd's own case; '' when cwd is root, outside it, or null.
+export function subPath(root: string, cwd: string | null): string {
+  if (cwd === null) return '';
+  const r = pathKey(root);
+  const norm = cwd.replace(/[\\/]+/g, '/').replace(/\/$/, '');
+  if (!norm.toLowerCase().startsWith(`${r}/`)) return '';
+  return norm.slice(r.length + 1);
+}

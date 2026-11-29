@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { EventView, JobView, Session, Workspace } from './api.ts';
+import { fetchOverview, type EventView, type JobView, type OverviewResp, type Session, type Workspace } from './api.ts';
+import { useRefetch } from './hooks.ts';
 import type { RecordView } from '../../src/server/views.ts';
 
 // In-memory store of everything the dashboard has seen, merged by kind + id (one Map per kind).
@@ -125,4 +126,34 @@ export function useLive(): LiveStore {
 export function useConnection(): { connected: boolean; resyncs: number } {
   useTick((fn) => { connListeners.add(fn); return () => { connListeners.delete(fn); }; });
   return { connected: conn.connected, resyncs: conn.resyncs };
+}
+
+// /api/overview shared by everything that needs it at the same moment (the topbar's today totals and the Overview
+// page refetch on the same store changes): a request started less than a second ago is reused, not repeated.
+// Callers pass no signal (the request is shared); they drop a result their own signal has aborted.
+let overviewInFlight: { at: number; p: Promise<OverviewResp> } | null = null;
+export function sharedOverview(): Promise<OverviewResp> {
+  if (!overviewInFlight || Date.now() - overviewInFlight.at > 1000) {
+    const p = fetchOverview();
+    overviewInFlight = { at: Date.now(), p };
+    p.catch(() => { if (overviewInFlight?.p === p) overviewInFlight = null; });
+  }
+  return overviewInFlight.p;
+}
+
+// Today's token totals, kept fresh on every page: refetched (throttled, paused while the tab is hidden) whenever
+// sessions or usage change or the stream reconnects. All callers share one value.
+let today: OverviewResp['today'] | null = null;
+const todayListeners = new Set<() => void>();
+export function useToday(): OverviewResp['today'] | null {
+  const live = useLive();
+  const { resyncs } = useConnection();
+  useTick((fn) => { todayListeners.add(fn); return () => { todayListeners.delete(fn); }; });
+  useRefetch(async (signal) => {
+    const r = await sharedOverview();
+    if (signal.aborted) return;
+    today = r.today;
+    for (const fn of todayListeners) fn();
+  }, [resyncs, live.summaryVersion], 5000, true);
+  return today;
 }

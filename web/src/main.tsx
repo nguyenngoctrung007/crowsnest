@@ -1,12 +1,12 @@
 import { render } from 'preact';
 import { useEffect } from 'preact/hooks';
-import { Overview, useToday } from './views/Overview.tsx';
+import { Overview } from './views/Overview.tsx';
 import { SessionDetail } from './views/SessionDetail.tsx';
 import { Usage } from './views/Usage.tsx';
 import { Workspaces } from './views/Workspaces.tsx';
 import { useRoute, type Route } from './hooks.ts';
 import { formatTokens } from './format.ts';
-import { startLive, useConnection } from './live.ts';
+import { startLive, useConnection, useToday } from './live.ts';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/components.css';
