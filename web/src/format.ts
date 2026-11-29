@@ -102,3 +102,21 @@ export function modelFamily(id: string | null): ModelFamily {
   if (s.includes('mythos') || s.includes('fable')) return 'fable';
   return 'other';
 }
+
+// Host of a git remote URL ('https://github.com/a/b.git' or 'git@github.com:a/b.git' -> 'github.com'); '' if none
+// or if the URL is ambiguous (e.g. an '@' after the first '/', which could be userinfo or path): never show userinfo.
+export function remoteHost(url: string | null): string {
+  if (!url) return '';
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^?#]*)/i.exec(url);
+  if (!m) {
+    const scp = /^[^/@\s:]+@([^:/\s@]+):/.exec(url);
+    return scp ? scp[1]! : '';
+  }
+  const rest = m[1]!;
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  if (slash !== -1 && rest.indexOf('@', slash) !== -1 && !authority.includes('@')) return '';
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const host = hostPort.startsWith('[') ? (/^\[[0-9a-f:.]+\]/i.exec(hostPort)?.[0] ?? '') : hostPort.replace(/:\d*$/, '');
+  return /[\s@]/.test(host) ? '' : host;
+}
