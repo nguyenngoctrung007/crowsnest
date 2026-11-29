@@ -40,7 +40,7 @@ export function guardedCollector(
   collector: Collector,
   apply: (records: CollectorRecord[]) => void,
   onError: (err: unknown) => void,
-): { stop(): Promise<void> } {
+): { started: Promise<void>; stop(): Promise<void> } {
   let stopping = false;
   const report = (err: unknown): void => { if (!(err instanceof DeliveryRefused)) onError(err); };
   const started = collector.start({
@@ -50,6 +50,7 @@ export function guardedCollector(
     },
   }).catch(report);
   return {
+    started, // settles once the initial scan is done (or start failed)
     async stop() {
       stopping = true;
       try { await collector.stop(); } catch (err) { report(err); }

@@ -121,6 +121,10 @@ Static files for the UI are served from `dist/web` by `static.ts`.
 
 `src/hooks/install.ts` edits `settings.json` (backup first, only touches entries it owns). `src/hooks/hook-client.ts` is the command Claude Code runs per event: it reads the payload from stdin and posts it to the local server with the token, silently and within a strict time budget.
 
+## Notifications
+
+`src/notify/notifier.ts` watches the records `store.apply` reports as changed and turns status transitions (a session entering `waiting_for_user`, a job entering `failed`) into notices. It records state silently until `arm()`, which `main.ts` calls once the collector's initial scan has finished, so nothing already true at startup is announced. Notices within a short window are batched and rate-limited. `src/notify/windows-toast.ts` shows them as Windows toasts through `powershell.exe` with a fixed encoded script; the notice text travels on stdin as JSON. Being agent-agnostic, it works for any adapter.
+
 ## Adding a new agent adapter
 
 1. Implement the collector side for your agent in `src/adapters/<agent>/`: read its files or logs, map them to `Session`, `Job`, `Usage`, `TimelineEvent` and `Workspace` values, and emit them as `CollectorRecord`s through the sink. Use a distinct `agentKind` string.
@@ -143,6 +147,7 @@ src/
   adapters/claude/   Claude Code adapter: registry, transcripts, tasks, status
   collector/         collector that combines adapters, and the git probe
   hooks/             hooks installer and the hook client Claude Code runs
+  notify/            status-transition notifier and the Windows toast sender
   server/            HTTP server, security checks, routes, SSE, static files, usage
   server/store/      SQLite schema and store
   cli/               command-line entry: server start, hooks, autostart
