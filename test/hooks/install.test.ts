@@ -316,3 +316,72 @@ test('marker is case-insensitive (CrowsNest checkout folder)', () => {
     t.done();
   }
 });
+
+const CTL = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Dự án\\crowsnest\\dist\\hooks\\control-client.js"';
+
+test('install with controlCommand adds the three control entries, idempotently', () => {
+  const t = setup('{}');
+  try {
+    const first = installHooks(t.file, CMD, fixedNow, { controlCommand: CTL });
+    assert.equal(first.added, 11);
+    const afterFirst = readFileSync(t.file, 'utf8');
+    const s = read(t.file);
+    const ctl = (m: string) => ({ matcher: m, hooks: [{ type: 'command', command: CTL, timeout: 600 }] });
+    assert.deepEqual(s.hooks.PermissionRequest, [ctl('')]);
+    assert.ok(s.hooks.PreToolUse.some((e: unknown) => JSON.stringify(e) === JSON.stringify(ctl('AskUserQuestion'))));
+    assert.ok(s.hooks.Stop.some((e: unknown) => JSON.stringify(e) === JSON.stringify(ctl(''))));
+    assert.equal(s.hooks.PreToolUse.length, 2);
+    assert.equal(s.hooks.Stop.length, 2);
+    const second = installHooks(t.file, CMD, fixedNow, { controlCommand: CTL });
+    assert.equal(second.added, 0);
+    assert.equal(readFileSync(t.file, 'utf8'), afterFirst);
+  } finally {
+    t.done();
+  }
+});
+
+test('control install on top of observation-only install adds only 3; plain reinstall keeps control entries', () => {
+  const t = setup('{}');
+  try {
+    installHooks(t.file, CMD, fixedNow);
+    assert.equal(installHooks(t.file, CMD, fixedNow, { controlCommand: CTL }).added, 3);
+    assert.equal(installHooks(t.file, CMD, fixedNow).added, 0);
+    assert.equal(read(t.file).hooks.PermissionRequest.length, 1);
+  } finally {
+    t.done();
+  }
+});
+
+test('control reinstall with a moved path replaces the stale entry; user hooks untouched; uninstall removes both', () => {
+  const user = { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: 'echo mine' }] };
+  const t = setup(JSON.stringify({ hooks: { PermissionRequest: [user], Stop: [user] } }));
+  try {
+    const old = CTL.replace('Dự án', 'old');
+    installHooks(t.file, CMD, fixedNow, { controlCommand: old });
+    installHooks(t.file, CMD, fixedNow, { controlCommand: CTL });
+    const s = read(t.file);
+    const flat = JSON.stringify(s);
+    assert.ok(!flat.includes('old'));
+    assert.equal(s.hooks.PermissionRequest.length, 2);
+    assert.deepEqual(s.hooks.PermissionRequest[0], user);
+    const res = uninstallHooks(t.file, fixedNow);
+    assert.equal(res.removed, 11);
+    const after = read(t.file);
+    assert.deepEqual(after.hooks, { PermissionRequest: [user], Stop: [user] });
+  } finally {
+    t.done();
+  }
+});
+
+test('an unrelated command containing control-client is not treated as ours', () => {
+  const user = { matcher: '', hooks: [{ type: 'command', command: 'node /other/hooks/control-client.js' }] };
+  const t = setup(JSON.stringify({ hooks: { Stop: [user] } }));
+  try {
+    installHooks(t.file, CMD, fixedNow, { controlCommand: CTL });
+    assert.ok(read(t.file).hooks.Stop.some((e: unknown) => JSON.stringify(e) === JSON.stringify(user)));
+    uninstallHooks(t.file, fixedNow);
+    assert.deepEqual(read(t.file).hooks, { Stop: [user] });
+  } finally {
+    t.done();
+  }
+});

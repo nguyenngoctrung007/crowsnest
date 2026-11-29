@@ -16,7 +16,11 @@ const HARD_EXIT_AT_MS = 950; // since process start
 
 // Resolves with the full payload, or null when stdin exceeds the cap, errors, or does not
 // close before the deadline (a truncated JSON body is useless, so it is dropped).
-function readStdin(stdin: NodeJS.ReadableStream, deadlineMs: number): Promise<Buffer | null> {
+export function readStdin(
+  stdin: NodeJS.ReadableStream,
+  deadlineMs: number,
+  maxBytes: number = MAX_STDIN_BYTES,
+): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -34,7 +38,7 @@ function readStdin(stdin: NodeJS.ReadableStream, deadlineMs: number): Promise<Bu
     const onData = (chunk: Buffer | string): void => {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       size += buf.length;
-      if (size > MAX_STDIN_BYTES) return finish(null);
+      if (size > maxBytes) return finish(null);
       chunks.push(buf);
     };
     const onEnd = (): void => finish(Buffer.concat(chunks));
@@ -76,20 +80,28 @@ function post(port: number, token: string, body: Buffer, timeoutMs: number): Pro
   });
 }
 
+// Token + port from the data dir, strictly validated; null when missing or malformed. Throws on unreadable files (callers swallow).
+export function readCredentials(env: NodeJS.ProcessEnv): { port: number; token: string } | null {
+  const dir = dataDir(env);
+  const token = readFileSync(path.join(dir, 'hook-token'), 'utf8').trim();
+  const portText = readFileSync(path.join(dir, 'port'), 'utf8').trim();
+  // strict: digits only, so values like "80@evil.com" or "8080/x" are never interpolated anywhere
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  // visible ASCII only: rejects CR/LF and any other header-injection material
+  if (!/^[\x21-\x7e]+$/.test(token) || port < 1 || port > 65535) return null;
+  return { port, token };
+}
+
 export async function runHook(stdin: NodeJS.ReadableStream, env: NodeJS.ProcessEnv): Promise<void> {
   try {
     const started = Date.now();
     const body = await readStdin(stdin, STDIN_DEADLINE_MS);
     if (body === null || body.length === 0) return;
 
-    const dir = dataDir(env);
-    const token = readFileSync(path.join(dir, 'hook-token'), 'utf8').trim();
-    const portText = readFileSync(path.join(dir, 'port'), 'utf8').trim();
-    // strict: digits only, so values like "80@evil.com" or "8080/x" are never interpolated anywhere
-    if (!/^\d{1,5}$/.test(portText)) return;
-    const port = Number(portText);
-    // visible ASCII only: rejects CR/LF and any other header-injection material
-    if (!/^[\x21-\x7e]+$/.test(token) || port < 1 || port > 65535) return;
+    const cred = readCredentials(env);
+    if (cred === null) return;
+    const { port, token } = cred;
 
     const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
     if (remaining <= 0) return;
@@ -100,7 +112,7 @@ export async function runHook(stdin: NodeJS.ReadableStream, env: NodeJS.ProcessE
 }
 
 // Entry-point check must survive symlinks/junctions: import.meta.url is a realpath, argv[1] may not be.
-function isEntryPoint(): boolean {
+export function isEntryPoint(moduleUrl: string = import.meta.url): boolean {
   const argv1 = process.argv[1];
   if (argv1 === undefined) return false;
   const norm = (u: string): string => (process.platform === 'win32' ? u.toLowerCase() : u);
@@ -110,7 +122,7 @@ function isEntryPoint(): boolean {
   } catch {
     // fall back to the raw path
   }
-  return norm(import.meta.url) === norm(pathToFileURL(target).href);
+  return norm(moduleUrl) === norm(pathToFileURL(target).href);
 }
 
 if (isEntryPoint()) {

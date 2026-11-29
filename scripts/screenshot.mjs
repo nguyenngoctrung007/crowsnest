@@ -3,7 +3,7 @@
 // Usage: npm run build && node scripts/screenshot.mjs [--out <dir>] [--keep]
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { get as httpGet, createServer } from 'node:http';
+import { get as httpGet, request as httpRequest, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,6 +173,20 @@ const getJson = (port, p) => new Promise((resolve) => {
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// POST the way the dashboard does (exact Origin and the action header), JSON in and out.
+const postJson = (port, p, body) => new Promise((resolve) => {
+  const data = JSON.stringify(body);
+  const req = httpRequest({ host: '127.0.0.1', port, path: p, method: 'POST', headers: {
+    Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port}`, 'Content-Type': 'application/json',
+    'X-Crowsnest-Action': 'control', 'Content-Length': Buffer.byteLength(data) } }, (res) => {
+    let s = '';
+    res.on('data', (d) => { s += d; });
+    res.on('end', () => { try { resolve(s ? JSON.parse(s) : { status: res.statusCode }); } catch { resolve(null); } });
+  });
+  req.on('error', () => resolve(null));
+  req.end(data);
+});
+
 const port = await freePort();
 const env = { ...process.env, CROWSNEST_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: claudeHome, TMP: fakeTmp, TEMP: fakeTmp };
 const cli = spawn(process.execPath, [path.join(root, 'bin', 'crowsnest.mjs'), '--no-open', '--port', String(port), '--exit-on-stdin-close'],
@@ -202,6 +216,39 @@ try {
     const t0 = Date.now();
     const r = await getJson(port, p);
     console.log(`warm-up ${p.slice(0, 60)}: ${Date.now() - t0} ms${r ? '' : ' (no JSON)'}`);
+  }
+
+  // --control: turn away mode on and hold one request of each kind through the real control hook client,
+  // so the "Cần bạn xử lý" cards are on screen (and the whole hook -> server -> UI path is exercised).
+  const controlOutputs = [];
+  if (argv.includes('--control')) {
+    const away = await postJson(port, '/api/control/away', { on: true, hours: 8 });
+    if (!away?.away?.on) throw new Error('could not turn away mode on');
+    const others = scenario.sessions.filter((s) => s.id !== waitingId).map((s) => s.id);
+    const payloads = [
+      { session_id: waitingId, hook_event_name: 'PermissionRequest', tool_name: 'Bash',
+        tool_input: { command: 'npm run db:migrate -- --env staging', description: 'Run the staging migration' } },
+      { session_id: others[0], hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_demo',
+        tool_input: { questions: [{ question: 'Lưu phiên đăng nhập ở đâu?', header: 'Session store', multiSelect: false,
+          options: [{ label: 'Redis', description: 'Nhanh, cần thêm dịch vụ' }, { label: 'Postgres', description: 'Dùng DB sẵn có' }] }] } },
+      { session_id: others[1], hook_event_name: 'Stop', stop_hook_active: false,
+        last_assistant_message: 'Đã sửa xong lỗi phân trang và chạy lại test, tất cả đều qua.' },
+    ];
+    for (const p of payloads) {
+      const h = spawn(process.execPath, [path.join(root, 'dist', 'hooks', 'control-client.js')],
+        { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      let out = '';
+      h.stdout.on('data', (d) => { out += d; });
+      h.on('exit', () => controlOutputs.push(out));
+      h.stdin.end(JSON.stringify(p));
+      helpers.push(h);
+    }
+    for (const deadline = Date.now() + 10_000; ;) {
+      const st = await getJson(port, '/api/control');
+      if (st?.pending?.length === payloads.length) break;
+      if (Date.now() > deadline) throw new Error('control requests were not held');
+      await sleep(200);
+    }
   }
 
   const url = (hash) => `http://127.0.0.1:${port}/${hash}`;
@@ -273,6 +320,16 @@ try {
     edge.kill();
     await sleep(500);
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+
+  if (argv.includes('--control')) {
+    // Answer each held request the way the dashboard would and print what the hook handed to Claude Code.
+    const st = await getJson(port, '/api/control');
+    const answer = { permission: { action: 'allow' }, question: { action: 'answer', text: 'Session store: Redis' },
+      turn_end: { action: 'reply', text: 'Tốt lắm, giờ cập nhật CHANGELOG "nhé" & push.\nCảm ơn!' } };
+    for (const p of st.pending) console.log(`resolve ${p.kind}:`, JSON.stringify(await postJson(port, `/api/control/pending/${p.id}`, answer[p.kind])));
+    for (const deadline = Date.now() + 10_000; controlOutputs.length < st.pending.length && Date.now() < deadline;) await sleep(100);
+    for (const o of controlOutputs) console.log('hook output:', o || '(none)');
   }
 } finally {
   cleanup();

@@ -3,6 +3,7 @@ import type { Conflict, OverviewResp, Session } from '../api.ts';
 import { Banner } from '../components/Banner.tsx';
 import { Card } from '../components/Card.tsx';
 import { JobItem } from '../components/JobItem.tsx';
+import { PendingList } from '../components/Pending.tsx';
 import { Kpi } from '../components/Kpi.tsx';
 import { ModelBadge } from '../components/ModelBadge.tsx';
 import { SessionRow, SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
@@ -142,6 +143,8 @@ export function Overview() {
     <div class="overview">
       <h1 class="sr-only">Tổng quan</h1>
       {error && <p class="error" role="alert">Không tải được dữ liệu: {error}</p>}
+
+      <PendingList titles={(id) => { const s = store.sessions.get(id); return s ? sessionTitle(s) : id.slice(0, 8); }} />
 
       <div class="waiting-list" role="status" aria-live="polite">
         {groups.waiting.map((s) => <WaitingBanner key={s.id} s={s} now={now} />)}

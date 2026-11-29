@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { autostartDisable, autostartEnable, autostartEntry, autostartStatus } from '../../src/cli/autostart.ts';
-import { buildHookCommand, isCrowsnest, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
+import { buildControlCommand, buildHookCommand, isCrowsnest, parseArgs, runHooks, type HooksDeps } from '../../src/cli/main.ts';
 import { startServer } from '../../src/server/http.ts';
 import { Store } from '../../src/server/store/store.ts';
 import { DeliveryRefused, guardedCollector } from '../../src/cli/wire.ts';
@@ -265,6 +265,58 @@ describe('review fixes', () => {
     lines.length = 0;
     await runHooks('status', deps);
     assert.match(lines.join('\n'), /Hooks: chưa cài/);
+  });
+
+  test('parseArgs --control only for hooks install', () => {
+    const a = parseArgs(['hooks', 'install', '--control']);
+    assert.deepEqual([a.cmd, a.sub, a.control], ['hooks', 'install', true]);
+    assert.equal(parseArgs(['hooks', 'install']).control, false);
+    assert.throws(() => parseArgs(['hooks', 'status', '--control']), /--control/);
+    assert.throws(() => parseArgs(['--control']), /--control/);
+  });
+
+  test('hooks install --control, status, uninstall end to end', async () => {
+    const dir = mk();
+    const settingsFile = path.join(dir, 'settings.json');
+    const user = { matcher: '', hooks: [{ type: 'command', command: 'echo mine' }] };
+    writeFileSync(settingsFile, JSON.stringify({ hooks: { Stop: [user] } }));
+    const lines: string[] = [];
+    const node = 'C:/Program Files/nodejs/node.exe';
+    const deps: HooksDeps = {
+      settingsFile, dataDir: dir, log: (m) => lines.push(m), err: (m) => lines.push('ERR ' + m),
+      command: buildHookCommand(node, 'C:/My Tools/crowsnest/dist/hooks/hook-client.js', 'win32'),
+      controlCommand: buildControlCommand(node, 'C:/My Tools/crowsnest/dist/hooks/control-client.js', 'win32'),
+    };
+    assert.equal(await runHooks('install', deps), 0);
+    assert.ok(readFileSync(settingsFile, 'utf8').includes('control-client.js'));
+    lines.length = 0;
+    await runHooks('status', deps);
+    assert.match(lines.join('\n'), /đã cài \(8\/8/);
+    assert.match(lines.join('\n'), /Điều khiển: đã cài \(3\/3/);
+    assert.equal(await runHooks('install', deps), 0);
+    assert.match(lines.at(-1) ?? '', /không có thay đổi|Bản sao/);
+    lines.length = 0;
+    assert.equal(await runHooks('uninstall', deps), 0);
+    assert.match(lines.join('\n'), /Đã gỡ 11 hook/);
+    const after = readFileSync(settingsFile, 'utf8');
+    assert.ok(!after.includes('control-client') && !after.includes('hook-client') && after.includes('echo mine'));
+  });
+
+  test('hooks install --control without a built control client fails and changes nothing', async () => {
+    const dir = mk();
+    const settingsFile = path.join(dir, 'settings.json');
+    const lines: string[] = [];
+    const deps: HooksDeps = {
+      settingsFile, dataDir: dir, log: (m) => lines.push(m), err: (m) => lines.push('ERR ' + m),
+      command: buildHookCommand('node', '/x/crowsnest/dist/hooks/hook-client.js', 'linux'), controlCommand: null,
+    };
+    assert.equal(await runHooks('install', deps), 1);
+    assert.equal(existsSync(settingsFile), false);
+  });
+
+  test('buildControlCommand requires the control ownership marker', () => {
+    assert.throws(() => buildControlCommand('/usr/bin/node', '/opt/tool/dist/hooks/control-client.js', 'linux'), /crowsnest/);
+    assert.throws(() => buildControlCommand('/usr/bin/node', '/opt/crowsnest/dist/hooks/hook-client.js', 'linux'), /control-client/);
   });
 
   test('hooks status ignores a port file that is not an integer >= 1024', async () => {

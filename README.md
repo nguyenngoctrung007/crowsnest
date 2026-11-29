@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nguyenngoctrung007/crowsnest/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyenngoctrung007/crowsnest/actions/workflows/ci.yml)
 
-Crow's Nest is a local, read-only web portal that observes Claude Code on one machine: sessions, background jobs, subagents, git worktrees and token usage, across all your repos.
+Crow's Nest is a local web portal for Claude Code on one machine: it observes sessions, background jobs, subagents, git worktrees and token usage across all your repos, and, when you opt in, lets you answer what an agent needs from you while you are away from the terminal.
 
 If you run several Claude Code sessions at once, in different repos and worktrees, with background commands and subagents on top, it is hard to tell what is running, what is stuck waiting for your answer, and how many tokens it all costs. Crow's Nest reads the files Claude Code already writes and shows them in one page in your browser. It does not change anything in your Claude Code setup, apart from two optional actions listed under [Security model](#security-model).
 
@@ -23,7 +23,7 @@ Daily use, pick one:
 - Run `crowsnest`. It opens http://127.0.0.1:4747. If Crow's Nest is already running, it only opens the browser.
 - Or run `crowsnest autostart enable` once. Crow's Nest then starts hidden at every Windows login, and you just bookmark http://127.0.0.1:4747.
 
-Optional, for instant "waiting for you" status: `crowsnest hooks install`.
+Optional, for instant "waiting for you" status: `crowsnest hooks install`. To also answer agents from the dashboard while you are away: `crowsnest hooks install --control` (see [Away mode](#away-mode-and-session-control-windows)).
 
 To stop: press Ctrl+C in the terminal where it runs. A hidden autostart instance has no window, so end the `node` process in Task Manager (or sign out). To stop it starting at login: `crowsnest autostart disable`. To remove the hooks: `crowsnest hooks uninstall`. Full cleanup is under [Data and cleanup](#data-and-cleanup).
 
@@ -101,6 +101,24 @@ While Crow's Nest runs, Windows shows a notification when a session starts waiti
 - Windows Focus Assist / Do Not Disturb applies as usual.
 - Turn it off with `crowsnest --no-notify`. On macOS and Linux nothing is shown.
 
+## Away mode and session control (Windows)
+
+Away mode lets you deal with an agent from the dashboard (or after a notification) instead of its terminal. It needs the control hooks, which are separate from the observing hooks and opt-in:
+
+```
+crowsnest hooks install --control
+```
+
+Then turn on **Vắng mặt** in the top bar (for 1, 4, 8 or 24 hours). While it is on, Crow's Nest holds these moments for you and shows each one under **Cần bạn xử lý**, with a desktop notification:
+
+- **Permission request** (`PermissionRequest` hook): allow once, deny (with an optional message to Claude), or leave it to the terminal.
+- **Question** (`AskUserQuestion`, via `PreToolUse`): pick the options or type an answer; Claude receives it as your answer.
+- **End of turn** (`Stop` hook): type what Claude should do next, or finish.
+
+Each request waits up to 9 minutes. If you do nothing, turn away mode off, or stop Crow's Nest, the request is released and Claude Code carries on exactly as it would without Crow's Nest (the normal terminal prompt). With away mode off, the control hooks return at once and change nothing. Only interactive sessions are held: requests from headless/SDK runs, or from a session Crow's Nest does not know, pass straight through. Only one-off decisions are possible: there is no "always allow" and permission rules are never edited.
+
+On a session's page you can also **stop** a running session (two-step confirm) and **resume** an ended one in a new terminal (`claude --resume <id>` in the session's folder). `claude` is taken from your `PATH` or, if it is not there, from the newest installed Claude Code extension for VS Code.
+
 ## Status accuracy
 
 Without hooks, "waiting for you" comes from Claude Code's own session registry (`~/.claude/sessions`), which records a `waiting` state, combined with what the transcript shows. This is good but can lag. With hooks installed the status is immediate, and a hook event takes priority over a registry or transcript guess for a few minutes. Details are in [docs/architecture.md](docs/architecture.md#status-state-machine).
@@ -118,11 +136,13 @@ Crow's Nest sees your prompts and tool calls, so the design is conservative.
 - **Secrets are redacted.** Text that is stored or shown is passed through a redactor (provider key formats, tokens, JWTs, PEM private keys, URL passwords, `password=`-style pairs, secret-looking CLI flags), and only snippets of at most 150 characters are stored. Full event detail and job output are read from Claude Code's files on request, not copied into the database.
 - **git without a shell.** git is started with `execFile` (no shell), with `--no-optional-locks`, `core.fsmonitor=false`, `core.untrackedCache=false` and `GIT_OPTIONAL_LOCKS=0`, so a status check does not take locks or rewrite the index. It only runs `rev-parse`, `status` and `config --get`.
 - **Opening a folder is guarded separately.** `POST /api/sessions/<id>/open` and `POST /api/workspaces/<id>/open` start VS Code, Windows Terminal (or PowerShell) or Explorer in the session's or workspace's folder (Windows only). The browser only names the program; the folder is looked up by the server and must be a local, absolute, existing directory (network `\\server\share` paths are refused). It becomes the program's working directory, never a command-line argument, and the program is a fixed executable started without a shell. The request must come from Crow's Nest's own page: an exact `Origin`, `Sec-Fetch-Site: same-origin` when sent, an `X-Crowsnest-Action: open` header, a JSON body of at most 1 KB. At most 5 launches per 10 seconds. Errors never include the path.
+- **Control is opt-in and fails safe.** The control hooks are only installed by `hooks install --control`. Away mode is off by default, expires on its own, and is off again after every restart. The control hook client authenticates with the hook token, prints a decision only when the local server returns one, never prints anything else, and exits within 580 s (Claude Code's limit is 600 s); any error means no decision. Only interactive sessions are held, and held requests live only in memory. The dashboard shows the full tool input so you see exactly what you approve (the whole Bash command; the content a Write/Edit/MultiEdit/NotebookEdit would write), flags invisible, bidi and control characters, and never writes it to the database or a log. A tool input over 32 KB is not sent to the browser and cannot be allowed there: deny it or leave it to the terminal. Every control request from the browser has the same guards as opening a folder (exact `Origin`, `Sec-Fetch-Site: same-origin` when sent, `X-Crowsnest-Action: control`, small JSON body), checked before anything is looked up, and is rate-limited.
+- **Stopping and resuming are narrow.** Stop only ends a process whose registry file (`~/.claude/sessions/<pid>.json`) still names that exact session and whose live process is `node.exe` or `claude.exe` created within 2 s of the start time recorded there (read with a fixed PowerShell/CIM query, the pid passed only as an integer), using `%SystemRoot%\System32\taskkill.exe` without a shell; on any doubt nothing is killed, so a reused process id is never touched. Resume only accepts a session id in UUID form, looks `claude` up itself on the absolute `PATH` entries only (never the session folder; a path with characters special to `cmd.exe` is refused), and starts it by absolute path through `%SystemRoot%\System32\cmd.exe` in a new terminal whose working directory is the session's folder, checked like an open request. A `claude.cmd` or `cmd.exe` planted in a repository is never run.
 - **Notifications without a shell.** A notification starts `powershell.exe` with a fixed, built-in script (`-EncodedCommand`); the text is passed as JSON on stdin and XML-escaped by the script, never placed on a command line. Text is redacted first, and the click-through link may only point to `http://127.0.0.1:<port>`.
 - **Zero runtime dependencies.** The package has only dev dependencies (TypeScript, Vite, Preact for the web build). The server uses Node's built-in modules, including `node:sqlite`.
 - **No telemetry, no outbound network.** Nothing is sent anywhere. The only network traffic is local, between your browser (and the hook client) and `127.0.0.1`.
 
-The API is GET-only apart from the hook endpoint and the two open endpoints. Crow's Nest cannot control a session: it can open a folder in another program, but it never types into, resumes or stops an agent.
+The API is GET-only apart from the hook endpoints, the open endpoints and the control endpoints. Crow's Nest never types into a terminal: it acts on a session only through Claude Code's own hooks (in away mode), by ending a verified process, or by starting `claude --resume` in a new terminal.
 
 ## Data and cleanup
 
@@ -159,6 +179,5 @@ For the big picture of the code see [docs/architecture.md](docs/architecture.md)
 
 ## Roadmap
 
-- Phase 2, control: send a message to a session, stop it, resume it.
 - Adapters for other agents (Codex, Gemini CLI, Cursor). The core model and ports are agent-agnostic; see [Adding a new agent adapter](docs/architecture.md#adding-a-new-agent-adapter).
 - Multi-machine.
