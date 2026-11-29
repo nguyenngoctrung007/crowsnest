@@ -263,6 +263,10 @@ export class ClaudeCodeAdapter implements CollectorQueries {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') del.push([key, null]);
       }
     }
+    for (const [key] of this.#cursors.list(K.rescan)) {
+      try { await fsp.stat(key.slice(K.rescan.length)); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') del.push([key, null]); }
+    }
     const cutoff = this.#now() - GC_AFTER_MS;
     const gone = new Set<string>();
     for (const [key, raw] of this.#cursors.list(K.session)) {
@@ -648,6 +652,9 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       cur = { offset: 0, size: 0 };
     }
 
+    // A main transcript read in full by this version needs no later rescan: record the marker.
+    if (kind.kind === 'main' && cur.offset === 0 && this.#cursors.get(K.rescan + abs) === null) this.#writes.set(K.rescan + abs, String(st.size));
+
     let jobId: string | null = null;
     if (kind.kind === 'sub') {
       const resolved = cur.job ?? (await this.#subagentJobId(abs, kind.agentId));
@@ -721,13 +728,14 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     let newest: number | undefined;
     let parsedAny = false;
     let firstTs: number | null = null;
+    const misses = new Set<string>(); // ids already known not to be jobs in this pass (no store lookup per repeat)
 
     for (const line of lines) {
       const p = parseTranscriptLine(line.text, line.offset, ctx);
       if (kind.kind === 'main' && line.text.includes('"agentId"')) this.#learnAgent(line.text, sid);
       if (!p) continue;
       parsedAny = true;
-      for (const e of p.toolErrors) this.#failJob(e.id, e.ts, sid);
+      for (const e of p.toolErrors) this.#failJob(e.id, e.ts, sid, misses);
       const patch = p.sessionPatch;
       const ts = patch.lastActivityAt ?? undefined;
       const recTs = ts ?? lastTs;
@@ -890,9 +898,10 @@ export class ClaudeCodeAdapter implements CollectorQueries {
 
   // A tool_result error for an id that is a known, non-terminal job of this session fails it (restart-safe: the
   // job may come from persisted state). Any other id is an ordinary tool error and changes nothing.
-  #failJob(id: string, ts: number | null, sid: string): void {
+  #failJob(id: string, ts: number | null, sid: string, misses: Set<string>): void {
+    if (misses.has(id)) return;
     const ex = this.#job(id);
-    if (!ex || ex.job.sessionId !== sid) return;
+    if (!ex || ex.job.sessionId !== sid) { misses.add(id); return; }
     if (ex.job.status === 'succeeded' || ex.job.status === 'failed') return;
     this.#upsertJob({ ...ex.job, status: 'failed', exitCode: null, endedAt: ts });
   }
@@ -906,9 +915,9 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     for (const [, raw] of this.#cursors.list(K.session)) {
       const acc = parseJson(raw) as SessAcc | null;
       if (!acc || !Array.isArray(acc.openJobs)) continue;
-      for (const id of acc.openJobs) {
+      for (const id of [...acc.openJobs, ...(acc.unknownJobs ?? [])]) {
         const blob = this.#job(id);
-        if (blob && blob.job.status === 'running' && blob.job.sessionId === acc.id
+        if (blob && (blob.job.status === 'running' || blob.job.status === 'unknown') && blob.job.sessionId === acc.id
           && (blob.job.startedAt ?? acc.startedAt ?? 0) < cutoff) { stale.add(acc.id); break; }
       }
     }
