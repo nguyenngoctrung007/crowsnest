@@ -90,6 +90,15 @@ The hook client is fire-and-forget: it writes nothing to stdout or stderr, alway
 
 To remove: `crowsnest hooks uninstall`. The backup file stays in the same folder.
 
+## Notifications (Windows)
+
+While Crow's Nest runs, Windows shows a notification when a session starts waiting for you (a permission prompt or a question) or when a background job fails. Clicking it opens that session in the dashboard.
+
+- Only changes after startup are announced: sessions that were already waiting when Crow's Nest started do not trigger a burst of notifications.
+- Several events within a few seconds are combined into one ("3 session đang chờ bạn"), and at most 6 notifications are shown per minute.
+- Windows Focus Assist / Do Not Disturb applies as usual.
+- Turn it off with `crowsnest --no-notify`. On macOS and Linux nothing is shown.
+
 ## Status accuracy
 
 Without hooks, "waiting for you" comes from Claude Code's own session registry (`~/.claude/sessions`), which records a `waiting` state, combined with what the transcript shows. This is good but can lag. With hooks installed the status is immediate, and a hook event takes priority over a registry or transcript guess for a few minutes. Details are in [docs/architecture.md](docs/architecture.md#status-state-machine).
@@ -106,6 +115,7 @@ Crow's Nest sees your prompts and tool calls, so the design is conservative.
 - **Session keys are never read.** The `~/.claude/sessions/*.key` files are skipped and never opened.
 - **Secrets are redacted.** Text that is stored or shown is passed through a redactor (provider key formats, tokens, JWTs, PEM private keys, URL passwords, `password=`-style pairs, secret-looking CLI flags), and only snippets of at most 150 characters are stored. Full event detail and job output are read from Claude Code's files on request, not copied into the database.
 - **git without a shell.** git is started with `execFile` (no shell), with `--no-optional-locks`, `core.fsmonitor=false`, `core.untrackedCache=false` and `GIT_OPTIONAL_LOCKS=0`, so a status check does not take locks or rewrite the index. It only runs `rev-parse`, `status` and `config --get`.
+- **Notifications without a shell.** A notification starts `powershell.exe` with a fixed, built-in script (`-EncodedCommand`); the text is passed as JSON on stdin and XML-escaped by the script, never placed on a command line. Text is redacted first, and the click-through link may only point to `http://127.0.0.1:<port>`.
 - **Zero runtime dependencies.** The package has only dev dependencies (TypeScript, Vite, Preact for the web build). The server uses Node's built-in modules, including `node:sqlite`.
 - **No telemetry, no outbound network.** Nothing is sent anywhere. The only network traffic is local, between your browser (and the hook client) and `127.0.0.1`.
 
@@ -147,6 +157,5 @@ For the big picture of the code see [docs/architecture.md](docs/architecture.md)
 ## Roadmap
 
 - Phase 2, control: send a message to a session, stop it, open it in your editor.
-- Notifications when a session starts waiting for you.
 - Adapters for other agents (Codex, Gemini CLI, Cursor). The core model and ports are agent-agnostic; see [Adding a new agent adapter](docs/architecture.md#adding-a-new-agent-adapter).
 - Multi-machine.

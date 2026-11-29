@@ -83,6 +83,11 @@ describe('parseArgs', () => {
     assert.equal(a.cmd, 'start');
     assert.equal(a.port, 4747);
     assert.equal(a.open, true);
+    assert.equal(a.notify, process.platform === 'win32');
+  });
+  test('parseArgs --no-notify turns notifications off', () => {
+    assert.equal(parseArgs(['--no-notify']).notify, false);
+    assert.equal(parseArgs(['--no-notify', '--port', '5000']).port, 5000);
   });
   test('parseArgs rejects port outside 1024-65535', () => {
     for (const p of ['80', '1023', '65536', 'abc', '-1', '']) assert.throws(() => parseArgs(['--port', p]), /1024-65535/);

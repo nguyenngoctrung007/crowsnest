@@ -11,6 +11,8 @@ import { startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
+import { Notifier } from '../notify/notifier.ts';
+import { createWindowsToastSender } from '../notify/windows-toast.ts';
 import { buildCollector, guardedCollector } from './wire.ts';
 import { autostartDisable, autostartEnable, autostartStatus, type AutostartResult } from './autostart.ts';
 
@@ -20,6 +22,7 @@ export interface CliArgs {
   port: number;
   open: boolean;
   exitOnStdinClose: boolean; // hidden, for tests: shut down when stdin closes (signals are unreliable on Windows)
+  notify: boolean; // desktop notifications (Windows only)
 }
 
 const DEFAULT_PORT = 4747;
@@ -29,13 +32,16 @@ const SUBS: Record<string, readonly string[]> = {
 };
 
 export function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { cmd: 'start', port: DEFAULT_PORT, open: true, exitOnStdinClose: false };
+  const out: CliArgs = {
+    cmd: 'start', port: DEFAULT_PORT, open: true, exitOnStdinClose: false, notify: process.platform === 'win32',
+  };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--version' || a === '-v') out.cmd = 'version';
     else if (a === '--help' || a === '-h') out.cmd = 'help';
     else if (a === '--no-open') out.open = false;
+    else if (a === '--no-notify') out.notify = false;
     else if (a === '--exit-on-stdin-close') out.exitOnStdinClose = true;
     else if (a === '--port' || a.startsWith('--port=')) {
       const raw = a === '--port' ? argv[++i] : a.slice('--port='.length);
@@ -62,7 +68,9 @@ export function parseArgs(argv: string[]): CliArgs {
 const HELP = `Crow's Nest - cổng web chỉ-đọc theo dõi các phiên Claude Code
 
 Cách dùng:
-  crowsnest [--port 4747] [--no-open]   chạy máy chủ và mở trình duyệt
+  crowsnest [--port 4747] [--no-open] [--no-notify]
+                                        chạy máy chủ và mở trình duyệt
+                                        (--no-notify: tắt thông báo Windows)
   crowsnest hooks install               cài hooks vào settings.json của Claude Code
   crowsnest hooks uninstall             gỡ hooks của Crow's Nest
   crowsnest hooks status                xem trạng thái hooks và máy chủ
@@ -184,17 +192,27 @@ async function runStart(args: CliArgs): Promise<number> {
   console.log(`Crow's Nest chạy tại ${server.url}`);
   if (args.open) openBrowser(server.url);
 
+  const notifier = args.notify && process.platform === 'win32'
+    ? new Notifier({ send: createWindowsToastSender({ baseUrl: () => server.url }).send })
+    : null;
   const guard = guardedCollector(
     collector,
-    (recs) => server.publish(store.apply(recs)),
+    (recs) => {
+      const changed = store.apply(recs);
+      server.publish(changed);
+      notifier?.observe(changed);
+    },
     (err) => console.error(`[crowsnest] collector: ${errTag(err)}`),
   );
+  // Only changes after the initial scan are news; what was already waiting at startup is not announced.
+  void guard.started.then(() => notifier?.arm());
   let stopping = false;
   const finished = new Promise<number>((resolve) => {
     const shutdown = (): void => {
       if (stopping) process.exit(1); // second signal: force
       stopping = true;
       void (async () => {
+        notifier?.dispose();
         try { await guard.stop(); } catch { /* best effort */ }
         try { await server.close(); } catch { /* best effort */ }
         closeStore();
