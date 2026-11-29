@@ -134,6 +134,14 @@ test('orphan PEM header redacts to end of text', () => {
   assert.equal(redact('-----BEGIN OPENSSH PRIVATE KEY-----'), R);
 });
 
+test('file paths are judged per segment, not as one token', () => {
+  const real = 'bash "C:/Users/someone/.claude/plugins/cache/anthropic-plugin-directory/superpowers/7.0.2-22f0b463e7a5/skills/brainstorming/scripts/start-server.sh"';
+  assert.equal(redact(real), real);
+  const rnd = 'aB3xK9mQ2wR7tY5uI1oP8sD4fG6hJ0lZ+cVnM2b';
+  assert.equal(redact(`/home/u/${rnd}/x.txt`), `/home/u/${R}/x.txt`);
+  assert.equal(redact(`/home/u/${rnd}/deep/file`), `/home/u/${R}/deep/file`);
+});
+
 // This test exists to catch ReDoS, where a pathological pattern takes seconds or worse. The budget is generous
 // (2 s) so ordinary CPU contention from parallel test files cannot fail it.
 const BUDGET_MS = 2000;

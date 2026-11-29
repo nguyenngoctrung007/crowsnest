@@ -107,6 +107,12 @@ function looksSecret(token: string): boolean {
   return shannonBits(token) >= MIN_ENTROPY_BITS;
 }
 
+// A candidate containing path separators is judged per segment, so a long file path is not one "token".
+function redactCandidate(tok: string): string {
+  if (!/[\/]/.test(tok)) return looksSecret(tok) ? REDACTED : tok;
+  return tok.split(/([\/])/).map((seg, i) => (i % 2 === 0 && looksSecret(seg) ? REDACTED : seg)).join('');
+}
+
 // Replaces secrets in `text` with [REDACTED]; surrounding text is kept.
 export function redact(text: string): string {
   let out = text.replace(PEM_BLOCK, REDACTED);
@@ -114,7 +120,7 @@ export function redact(text: string): string {
   out = out.replace(URL_CREDS, `$1${REDACTED}$2`);
   out = redactPairs(out, KEY_SEP, false);
   out = redactPairs(out, FLAG_SEP, true);
-  out = out.replace(CANDIDATE, (tok) => (looksSecret(tok) ? REDACTED : tok));
+  out = out.replace(CANDIDATE, redactCandidate);
   return out;
 }
 
