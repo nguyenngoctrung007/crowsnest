@@ -115,6 +115,9 @@ function decodeSegments(raw: string): string[] | null {
   try { return raw.split('/').map((s) => decodeURIComponent(s)); } catch { return null; }
 }
 
+// Away mode only holds requests from sessions the store knows as interactive; unknown ones are let through.
+export const interactiveIn = (store: Store) => (id: string): boolean => store.getSession(id)?.mode === 'interactive';
+
 export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   if (opts.tz !== undefined) {
     try { new Intl.DateTimeFormat('en-CA', { timeZone: opts.tz }); } catch { throw new Error(`Invalid time zone: ${opts.tz}`); }
@@ -130,7 +133,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   const openLimiter = new RateLimiter(5, 10_000);
   const controlLimiter = new RateLimiter(20, 10_000);
   const ownsControl = opts.control === undefined;
-  const control = opts.control ?? new ControlHub();
+  const control = opts.control ?? new ControlHub({ isInteractive: interactiveIn(opts.store) });
   const sessionProcess: SessionProcess = opts.sessionProcess ?? NO_SESSION_PROCESS;
   const unsubscribe = control.subscribe((s) => hub.send('control', s));
 

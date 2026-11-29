@@ -35,6 +35,13 @@
   margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s2) var(--s3);
   max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.8125rem/1.45 var(--mono);
 }
+.pending-input.expanded { max-height: 70vh; }
+.pending-block { min-width: 0; }
+.pending-block > summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; margin-bottom: var(--s1); }
+.pending-warn {
+  margin: 0; color: var(--c-failed-fg); background: var(--surface); border: 1px solid var(--c-failed); border-left-width: 4px;
+  border-radius: var(--r-sm); padding: var(--s1) var(--s3); font-size: 0.8125rem; font-weight: 600;
+}
 .pending-last {
   margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--border-strong);
   border-radius: var(--r-sm); max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;

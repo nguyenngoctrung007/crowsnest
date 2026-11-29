@@ -22,28 +22,81 @@ export const isAnswered = (a: Answer | undefined): boolean => !!a && (a.picked.l
 export const allAnswered = (questions: QuestionView[], answers: Answer[]): boolean =>
   questions.length > 0 && questions.every((_, i) => isAnswered(answers[i]));
 
-export interface InputPreview { text: string; mono: boolean; label: string | null; full: string | null }
+export interface PreviewBlock { label: string; text: string }
+// text: the main line, shown in full (never cut silently); long: it deserves the "Xem đầy đủ" toggle;
+// full: an expanded alternative (generic JSON); blocks: what a file tool writes; hidden: the input holds
+// invisible / bidi / control characters somewhere, so what you see may not be what runs.
+export interface InputPreview {
+  text: string; mono: boolean; label: string | null; full: string | null; long: boolean; blocks: PreviewBlock[]; hidden: boolean;
+}
 
 const PREVIEW_MAX = 300;
-const FULL_MAX = 4000;
+const LONG_LINES = 6;
 const PATH_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read']);
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
+const pretty = (v: unknown): string => {
+  try { return JSON.stringify(v ?? {}, null, 2) ?? ''; } catch { return ''; }
+};
+const isLong = (s: string): boolean => s.length > PREVIEW_MAX || s.split('\n').length > LONG_LINES;
 
-// What to show for a permission request: Bash -> command, file tools -> path, anything else -> short JSON with a full view.
-export function previewToolInput(toolName: string | null, input: unknown): InputPreview {
-  const o = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : null;
-  if (toolName === 'Bash' && typeof o?.command === 'string') {
-    return { text: clip(o.command, FULL_MAX), mono: true, label: 'Lệnh', full: null };
+// Zero-width, bidi embedding/override/isolate, BOM, and C0 controls other than \t \n (a \r is fine only in \r\n).
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[​-‏‪-‮⁦-⁩﻿\u0000-\u0008\u000B\u000C\u000E-\u001F]|\r(?!\n)/;
+export function hasHiddenChars(v: unknown, depth = 0): boolean {
+  if (typeof v === 'string') return HIDDEN.test(v);
+  if (depth > 64 || typeof v !== 'object' || v === null) return false;
+  if (Array.isArray(v)) return v.some((x) => hasHiddenChars(x, depth + 1));
+  return Object.entries(v).some(([k, x]) => HIDDEN.test(k) || hasHiddenChars(x, depth + 1));
+}
+
+// The content a file tool would write, or one block with the whole input when it is not in the expected shape.
+function fileBlocks(toolName: string, o: Record<string, unknown>): PreviewBlock[] {
+  const whole = (): PreviewBlock[] => [{ label: 'Dữ liệu gửi kèm', text: pretty(o) }];
+  const str = (v: unknown): v is string => typeof v === 'string';
+  switch (toolName) {
+    case 'Write':
+      return str(o.content) ? [{ label: 'Nội dung ghi', text: o.content }] : whole();
+    case 'Edit':
+      return str(o.old_string) && str(o.new_string)
+        ? [{ label: o.replace_all === true ? 'Thay đoạn (mọi chỗ)' : 'Thay đoạn', text: o.old_string }, { label: 'Bằng', text: o.new_string }]
+        : whole();
+    case 'MultiEdit': {
+      const edits = o.edits;
+      if (!Array.isArray(edits) || edits.length === 0) return whole();
+      const out: PreviewBlock[] = [];
+      for (const [i, e] of edits.entries()) {
+        const r = typeof e === 'object' && e !== null ? (e as Record<string, unknown>) : null;
+        if (!r || !str(r.old_string) || !str(r.new_string)) return whole();
+        const n = `${i + 1}/${edits.length}`;
+        out.push({ label: `Sửa ${n}: thay đoạn${r.replace_all === true ? ' (mọi chỗ)' : ''}`, text: r.old_string },
+          { label: `Sửa ${n}: bằng`, text: r.new_string });
+      }
+      return out;
+    }
+    case 'NotebookEdit':
+      if (o.edit_mode === 'delete') return [{ label: 'Xoá ô', text: str(o.cell_id) ? o.cell_id : pretty(o) }];
+      return str(o.new_source) ? [{ label: 'Nội dung ô', text: o.new_source }] : whole();
+    default:
+      return [];
   }
-  if (toolName !== null && PATH_TOOLS.has(toolName) && typeof o?.file_path === 'string') {
-    return { text: o.file_path, mono: true, label: 'Tệp', full: null };
+}
+
+// What to show for a permission request: Bash -> the whole command, file tools -> path plus what they write,
+// anything else -> short JSON with a full view.
+export function previewToolInput(toolName: string | null, input: unknown): InputPreview {
+  const o = typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
+  const hidden = hasHiddenChars(input);
+  if (toolName === 'Bash' && typeof o?.command === 'string') {
+    return { text: o.command, mono: true, label: 'Lệnh', full: null, long: isLong(o.command), blocks: [], hidden };
+  }
+  const filePath = o && (typeof o.file_path === 'string' ? o.file_path : typeof o.notebook_path === 'string' ? o.notebook_path : null);
+  if (toolName !== null && PATH_TOOLS.has(toolName) && o && filePath !== null) {
+    return { text: filePath, mono: true, label: 'Tệp', full: null, long: false, blocks: fileBlocks(toolName, o), hidden };
   }
   let json: string;
   try { json = JSON.stringify(input ?? {}) ?? ''; } catch { json = ''; }
-  if (json.length <= PREVIEW_MAX) return { text: json, mono: true, label: null, full: null };
-  let pretty: string;
-  try { pretty = JSON.stringify(input, null, 2) ?? json; } catch { pretty = json; }
-  return { text: clip(json, PREVIEW_MAX), mono: true, label: null, full: clip(pretty, FULL_MAX) };
+  if (json.length <= PREVIEW_MAX) return { text: json, mono: true, label: null, full: null, long: false, blocks: [], hidden };
+  return { text: clip(json, PREVIEW_MAX), mono: true, label: null, full: pretty(input) || json, long: true, blocks: [], hidden };
 }
 
 // "m:ss" until expiry, or null once it has passed.

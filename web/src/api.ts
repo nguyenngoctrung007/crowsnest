@@ -90,6 +90,7 @@ export interface QuestionView {
 export interface PendingView {
   id: string; sessionId: string; kind: PendingKind; createdAt: number; expiresAt: number;
   toolName: string | null; toolInput: unknown | null; questions: QuestionView[] | null; lastMessage: string | null;
+  inputTruncated?: boolean; // the server dropped a tool input over 32 KB: toolInput is null and it cannot be allowed here
 }
 export interface ControlState { away: { on: boolean; until: number | null }; pending: PendingView[] }
 export type Resolution =

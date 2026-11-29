@@ -19,7 +19,7 @@ const flush = () => new Promise<void>((r) => setImmediate(r));
 function hub(o: ConstructorParameters<typeof ControlHub>[0] = {}) {
   const changes: ControlState[] = [];
   const created: PendingView[] = [];
-  const h = new ControlHub({ onChange: (s) => changes.push(s), onPending: (p) => created.push(p), ...o });
+  const h = new ControlHub({ onChange: (s) => changes.push(s), onPending: (p) => created.push(p), isInteractive: () => true, ...o });
   return { h, changes, created };
 }
 
@@ -64,6 +64,7 @@ test('permission pending keeps the full tool input; allow / deny produce the spe
   assert.equal(v.sessionId, 'sess-1');
   assert.equal(v.toolName, 'Bash');
   assert.deepEqual(v.toolInput, { command: 'rm -rf build', description: 'clean' });
+  assert.equal(v.inputTruncated, false);
   assert.equal(v.questions, null);
   assert.equal(v.lastMessage, null);
   assert.equal(v.createdAt, 5_000);
@@ -244,5 +245,51 @@ test('the number of simultaneous holds is capped', async () => {
   for (let i = 0; i < 32; i++) void h.hold(perm(), never());
   assert.equal(h.state().pending.length, 32);
   assert.equal(await h.hold(perm(), never()), null);
+  h.close();
+});
+
+test('only interactive sessions are held; unknown or automated sessions get no decision at once', async () => {
+  const asked: string[] = [];
+  const { h, created } = hub({ isInteractive: (id) => { asked.push(id); return id === 'sess-1'; } });
+  h.setAway(true);
+  for (const p of [perm({ session_id: 'auto' }), ask({ session_id: 'unknown' }), stop({ session_id: 'auto' })]) {
+    assert.equal(await h.hold(p, never()), null);
+  }
+  assert.equal(h.state().pending.length, 0);
+  assert.equal(created.length, 0);
+  void h.hold(perm(), never());
+  assert.equal(h.state().pending.length, 1);
+  assert.deepEqual(asked, ['auto', 'unknown', 'auto', 'sess-1']);
+  h.close();
+});
+
+test('without isInteractive, or when it throws, nothing is held (fail-safe)', async () => {
+  for (const isInteractive of [undefined, () => { throw new Error('x'); }]) {
+    const h = new ControlHub({ isInteractive });
+    h.setAway(true);
+    assert.equal(await h.hold(perm(), never()), null);
+    assert.equal(h.state().pending.length, 0);
+    h.close();
+  }
+});
+
+test('a tool input over 32 KB is not pushed: toolInput null, inputTruncated true', async () => {
+  const { h, created } = hub();
+  h.setAway(true);
+  const big = 'x'.repeat(33 * 1024);
+  void h.hold(perm({ tool_name: 'Write', tool_input: { file_path: 'C:\a.txt', content: big } }), never());
+  const [v] = h.state().pending;
+  assert.ok(v);
+  assert.equal(v.toolInput, null);
+  assert.equal(v.inputTruncated, true);
+  assert.equal(created[0]!.toolInput, null);
+  assert.equal(created[0]!.inputTruncated, true);
+  // Multi-byte text counts in bytes; just under the limit passes untouched.
+  void h.hold(perm({ tool_input: { command: 'é'.repeat(16 * 1024 + 10) } }), never());
+  void h.hold(perm({ tool_input: { command: 'y'.repeat(32 * 1024 - 20) } }), never());
+  const [, v2, v3] = h.state().pending;
+  assert.equal(v2!.inputTruncated, true);
+  assert.equal(v3!.inputTruncated, false);
+  assert.equal((v3!.toolInput as { command: string }).command.length, 32 * 1024 - 20);
   h.close();
 });

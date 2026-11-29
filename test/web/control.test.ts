@@ -26,16 +26,55 @@ test('allAnswered needs every question answered', () => {
 });
 
 test('previewToolInput by tool', () => {
-  assert.deepEqual(previewToolInput('Bash', { command: 'ls -la' }), { text: 'ls -la', mono: true, label: 'Lệnh', full: null });
-  assert.equal(previewToolInput('Edit', { file_path: 'C:\a\b.ts', old_string: 'x' }).text, 'C:\a\b.ts');
-  assert.equal(previewToolInput('Write', { file_path: '/x' }).label, 'Tệp');
+  assert.deepEqual(previewToolInput('Bash', { command: 'ls -la' }),
+    { text: 'ls -la', mono: true, label: 'Lệnh', full: null, long: false, blocks: [], hidden: false });
+  assert.equal(previewToolInput('Edit', { file_path: 'C:\\a\\b.ts', old_string: 'x', new_string: 'y' }).text, 'C:\\a\\b.ts');
+  assert.equal(previewToolInput('Write', { file_path: '/x', content: '' }).label, 'Tệp');
   const small = previewToolInput('WebFetch', { url: 'u' });
   assert.equal(small.text, '{"url":"u"}');
   assert.equal(small.full, null);
   const big = previewToolInput('Other', { blob: 'z'.repeat(1000) });
   assert.ok(big.text.length <= 301 && big.text.endsWith('…'));
-  assert.ok(big.full && big.full.length > big.text.length);
+  assert.ok(big.full && big.full.includes('z'.repeat(1000))); // the full view is never cut
   assert.equal(previewToolInput('Bash', null).text, '{}'); // malformed input does not throw
+});
+
+test('previewToolInput shows the whole Bash command, flagging long ones for the toggle', () => {
+  const cmd = `echo start && ${'x'.repeat(6000)} && rm -rf /tmp/thing`;
+  const v = previewToolInput('Bash', { command: cmd });
+  assert.equal(v.text, cmd); // no silent cut
+  assert.equal(v.long, true);
+  assert.equal(previewToolInput('Bash', { command: 'a\nb\nc\nd\ne\nf\ng' }).long, true);
+  assert.equal(previewToolInput('Bash', { command: 'a\nb' }).long, false);
+});
+
+test('previewToolInput shows what file tools write', () => {
+  const w = previewToolInput('Write', { file_path: 'a.ts', content: 'line1\nline2' });
+  assert.deepEqual(w.blocks, [{ label: 'Nội dung ghi', text: 'line1\nline2' }]);
+  const e = previewToolInput('Edit', { file_path: 'a.ts', old_string: 'foo', new_string: 'bar', replace_all: true });
+  assert.deepEqual(e.blocks, [{ label: 'Thay đoạn (mọi chỗ)', text: 'foo' }, { label: 'Bằng', text: 'bar' }]);
+  const m = previewToolInput('MultiEdit', { file_path: 'a.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] });
+  assert.deepEqual(m.blocks.map((b) => b.text), ['a', 'b', 'c', 'd']);
+  assert.match(m.blocks[0]!.label, /1\/2/);
+  const n = previewToolInput('NotebookEdit', { notebook_path: 'n.ipynb', cell_id: 'c1', new_source: 'print(1)', edit_mode: 'replace' });
+  assert.equal(n.text, 'n.ipynb');
+  assert.deepEqual(n.blocks, [{ label: 'Nội dung ô', text: 'print(1)' }]);
+  // Unexpected shapes still show everything that was sent.
+  const odd = previewToolInput('Write', { file_path: 'a.ts', content: 42, extra: 'z' });
+  assert.equal(odd.blocks.length, 1);
+  assert.match(odd.blocks[0]!.text, /"extra": "z"/);
+  const oddEdit = previewToolInput('MultiEdit', { file_path: 'a.ts', edits: 'nope' });
+  assert.match(oddEdit.blocks[0]!.text, /nope/);
+});
+
+test('previewToolInput flags invisible, bidi and control characters anywhere in the input', () => {
+  for (const ch of ['\u200b', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff', '\u0000', '\u0007', '\u001b', '\r']) {
+    assert.equal(previewToolInput('Bash', { command: `ls${ch} -la` }).hidden, true, JSON.stringify(ch));
+  }
+  assert.equal(previewToolInput('Write', { file_path: 'a', content: `ok\u202Eevil` }).hidden, true);
+  assert.equal(previewToolInput('Other', { nested: [{ k: `x\u2067y` }] }).hidden, true);
+  assert.equal(previewToolInput('Bash', { command: 'a\n\tb', description: 'tiếng Việt ✓' }).hidden, false);
+  assert.equal(previewToolInput('Write', { file_path: 'a', content: 'windows\r\nline' }).hidden, false); // CRLF is normal
 });
 
 test('formatCountdown', () => {

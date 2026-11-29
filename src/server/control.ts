@@ -3,8 +3,10 @@ import { snippet } from '../core/redact.ts';
 
 // Away mode: while it is on, the control hook's requests are held here until the user decides from the dashboard.
 // Everything lives in memory only. The full tool input is kept so the user sees exactly what they approve; it is
-// never logged or stored. Any doubt (away off, bad payload, timeout, disconnect, shutdown) resolves to null, which
-// the hook turns into "no output", so Claude Code carries on as if Crow's Nest were not there.
+// never logged or stored; a tool input over MAX_INPUT_BYTES is not kept or pushed at all (the card then sends the
+// user to the terminal). Only interactive sessions are held: a headless/SDK run has nobody to wait for. Any doubt
+// (away off, unknown or automated session, bad payload, timeout, disconnect, shutdown) resolves to null, which the
+// hook turns into "no output", so Claude Code carries on as if Crow's Nest were not there.
 
 export type PendingKind = 'permission' | 'question' | 'turn_end';
 export interface QuestionView { question: string; header: string | null; multiSelect: boolean;
@@ -14,6 +16,7 @@ export interface PendingView {
   sessionId: string; kind: PendingKind; createdAt: number; expiresAt: number;
   toolName: string | null;
   toolInput: unknown | null;
+  inputTruncated: boolean; // the tool input was too large to show; toolInput is null and it cannot be approved here
   questions: QuestionView[] | null;
   lastMessage: string | null;
 }
@@ -32,6 +35,7 @@ const MAX_QUESTIONS = 10;
 const MAX_OPTIONS = 20;
 const MAX_LABEL = 4000;
 const LAST_MESSAGE_CHARS = 300;
+const MAX_INPUT_BYTES = 32 * 1024; // JSON of one tool input pushed to the dashboard
 const ID_RE = /^[0-9a-f]{16}$/;
 export const DEFAULT_DENY_MESSAGE = "The user denied this in Crow's Nest.";
 const ANSWER_PREFIX = "The user answered in Crow's Nest instead of the terminal. Their answer: ";
@@ -71,18 +75,25 @@ function parseQuestions(input: unknown): QuestionView[] | null {
   return out;
 }
 
-type Parsed = Pick<PendingView, 'sessionId' | 'kind' | 'toolName' | 'toolInput' | 'questions' | 'lastMessage'>;
+type Parsed = Pick<PendingView, 'sessionId' | 'kind' | 'toolName' | 'toolInput' | 'inputTruncated' | 'questions' | 'lastMessage'>;
+
+const inputTooLarge = (input: unknown): boolean => {
+  try { return Buffer.byteLength(JSON.stringify(input) ?? '', 'utf8') > MAX_INPUT_BYTES; } catch { return true; }
+};
 
 function parsePayload(payload: unknown): Parsed | null {
   if (!isRec(payload)) return null;
   const sessionId = str(payload.session_id, MAX_ID);
   if (sessionId === null) return null;
-  const base = { sessionId, toolName: null, toolInput: null, questions: null, lastMessage: null };
+  const base = { sessionId, toolName: null, toolInput: null, inputTruncated: false, questions: null, lastMessage: null };
   switch (payload.hook_event_name) {
     case 'PermissionRequest': {
       const toolName = str(payload.tool_name, MAX_ID);
       if (toolName === null) return null;
-      return { ...base, kind: 'permission', toolName, toolInput: payload.tool_input ?? null };
+      const input = payload.tool_input ?? null;
+      return inputTooLarge(input)
+        ? { ...base, kind: 'permission', toolName, inputTruncated: true }
+        : { ...base, kind: 'permission', toolName, toolInput: input };
     }
     case 'PreToolUse': {
       if (payload.tool_name !== 'AskUserQuestion') return null;
@@ -143,6 +154,7 @@ export class ControlHub {
   readonly #maxHoldMs: number;
   readonly #listeners = new Set<(s: ControlState) => void>();
   readonly #onPending: ((p: PendingView) => void) | undefined;
+  readonly #isInteractive: (sessionId: string) => boolean;
   readonly #pending = new Map<string, Entry>();
   #awayUntil: number | null = null;
   #awayTimer: NodeJS.Timeout | null = null;
@@ -150,11 +162,14 @@ export class ControlHub {
   #muted = false;
 
   constructor(o: { now?: () => number; maxHoldMs?: number; onChange?: (s: ControlState) => void;
-    onPending?: (p: PendingView) => void } = {}) {
+    onPending?: (p: PendingView) => void;
+    // Whether a session is an interactive one (someone at a terminal). Unknown -> false: not held. Default: none are.
+    isInteractive?: (sessionId: string) => boolean } = {}) {
     this.#now = o.now ?? (() => Date.now());
     this.#maxHoldMs = o.maxHoldMs ?? DEFAULT_MAX_HOLD_MS;
     if (o.onChange) this.#listeners.add(o.onChange);
     this.#onPending = o.onPending;
+    this.#isInteractive = o.isInteractive ?? (() => false);
   }
 
   // Extra change listener (the server uses it to push SSE). Returns the unsubscribe function.
@@ -190,7 +205,7 @@ export class ControlHub {
       return Promise.resolve(null);
     }
     const parsed = parsePayload(payload);
-    if (parsed === null) return Promise.resolve(null);
+    if (parsed === null || !this.#interactive(parsed.sessionId)) return Promise.resolve(null);
     const id = this.#newId();
     const createdAt = this.#now();
     const view: PendingView = { id, ...parsed, createdAt, expiresAt: Math.min(createdAt + this.#maxHoldMs, this.#awayUntil) };
@@ -230,6 +245,10 @@ export class ControlHub {
     this.#closed = true;
     this.#awayOff();
     this.#listeners.clear();
+  }
+
+  #interactive(sessionId: string): boolean {
+    try { return this.#isInteractive(sessionId) === true; } catch { return false; }
   }
 
   #newId(): string {

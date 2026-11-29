@@ -7,7 +7,7 @@ import type { CursorStore } from '../adapters/claude/adapter.ts';
 import { claudePaths } from '../adapters/claude/paths.ts';
 import { dataDir } from '../core/paths.ts';
 import { CONTROL_HOOKS, HOOK_EVENTS, installHooks, isOurs, isOursControl, uninstallHooks } from '../hooks/install.ts';
-import { startServer, type RunningServer } from '../server/http.ts';
+import { interactiveIn, startServer, type RunningServer } from '../server/http.ts';
 import { loadPricing } from '../server/pricing.ts';
 import { loadOrCreateHookToken } from '../server/security.ts';
 import { Store } from '../server/store/store.ts';
@@ -168,6 +168,7 @@ async function runStart(args: CliArgs): Promise<number> {
   // Away-mode requests held by the control hook. Each new one also becomes a desktop notice.
   let notifier: Notifier | null = null;
   const control = new ControlHub({
+    isInteractive: interactiveIn(store),
     onPending: (p) => notifier?.noteControl({
       id: p.id, sessionId: p.sessionId, kind: p.kind, toolName: p.toolName,
       toolInput: p.kind === 'question' ? { questions: p.questions } : p.toolInput,

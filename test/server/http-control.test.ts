@@ -4,7 +4,7 @@ import { request, type ClientRequest } from 'node:http';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { startServer } from '../../src/server/http.ts';
+import { interactiveIn, startServer } from '../../src/server/http.ts';
 import { ControlHub, type ControlState } from '../../src/server/control.ts';
 import type { SessionProcess } from '../../src/server/session-process.ts';
 import { Store } from '../../src/server/store/store.ts';
@@ -44,9 +44,10 @@ async function setup(o: { maxHoldMs?: number; timeouts?: { requestMs?: number; h
     { kind: 'session', value: session({ id: 'gone', status: 'ended', cwd: path.join(base, 'deleted') }) },
     { kind: 'session', value: session({ id: 'unc', status: 'ended', cwd: '\\\\srv\\share\\x' }) },
     { kind: 'session', value: session({ id: 'nocwd', status: 'ended', cwd: null }) },
+    { kind: 'session', value: session({ id: 'auto', status: 'working', mode: 'automated' }) },
   ]);
   const proc = new FakeProcess();
-  const control = o.ownHub ? undefined : new ControlHub({ maxHoldMs: o.maxHoldMs });
+  const control = o.ownHub ? undefined : new ControlHub({ maxHoldMs: o.maxHoldMs, isInteractive: interactiveIn(store) });
   const srv = await startServer({ port: 0, store, collector, pricing: {}, webRoot: null, hookToken: TOKEN,
     control, sessionProcess: proc, timeouts: o.timeouts });
   const origin = `http://127.0.0.1:${srv.port}`;
@@ -220,6 +221,39 @@ test('turning away off from the dashboard releases held hooks with 204', async (
     const off = await act(c, '/api/control/away', { on: false });
     assert.deepEqual(JSON.parse(off.body), { away: { on: false, until: null }, pending: [] });
     assert.equal((await held).status, 204);
+  } finally { await c.close(); }
+});
+
+test('away mode holds only interactive sessions known to the store (server-owned hub too)', async () => {
+  for (const ownHub of [false, true]) {
+    const c = await setup({ ownHub });
+    try {
+      c.hub.setAway(true, 1);
+      for (const id of ['auto', 'nobody']) {
+        const r = await hook(c, { ...perm, session_id: id });
+        assert.equal(r.status, 204, id);
+        assert.equal(r.body, '');
+      }
+      assert.equal(c.hub.state().pending.length, 0);
+      const held = hook(c, perm);
+      assert.equal((await firstPending(c)).sessionId, 'run');
+      c.hub.setAway(false);
+      assert.equal((await held).status, 204);
+    } finally { await c.close(); }
+  }
+});
+
+test('a tool input over 32 KB reaches the dashboard as inputTruncated with no input', async () => {
+  const c = await setup();
+  try {
+    c.hub.setAway(true, 1);
+    const held = hook(c, { ...perm, tool_name: 'Write', tool_input: { file_path: 'x.txt', content: 'x'.repeat(40 * 1024) } });
+    await firstPending(c);
+    const s = JSON.parse((await send(c.port, '/api/control', { method: 'GET' })).body) as ControlState;
+    assert.equal(s.pending[0]!.toolInput, null);
+    assert.equal(s.pending[0]!.inputTruncated, true);
+    c.hub.setAway(false);
+    await held;
   } finally { await c.close(); }
 });
 

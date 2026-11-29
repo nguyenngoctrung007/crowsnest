@@ -38,26 +38,44 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   );
 }
 
+const lineCount = (s: string): number => (s === '' ? 0 : s.split('\n').length);
+
 function PermissionBody({ p, busy, run }: { p: PendingView; busy: boolean; run: Run }) {
   const [msg, setMsg] = useState('');
   const [full, setFull] = useState(false);
+  const truncated = p.inputTruncated === true;
   const v = previewToolInput(p.toolName, p.toolInput);
   return (
     <>
       <div class="pending-tool">
         <code class="pending-tool-name">{p.toolName ?? 'Tool'}</code>
-        {v.label && <span class="muted">{v.label}</span>}
+        {!truncated && v.label && <span class="muted">{v.label}</span>}
       </div>
-      <pre class="pending-input">{full && v.full ? v.full : v.text}</pre>
-      {v.full && (
-        <button type="button" class="btn-link" aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Thu gọn' : 'Xem đầy đủ'}</button>
+      {truncated ? (
+        <p class="pending-warn" role="alert">Nội dung quá dài — hãy xử lý ở terminal</p>
+      ) : (
+        <>
+          {v.hidden && (
+            <p class="pending-warn" role="alert">Có ký tự ẩn — nội dung có thể khác với những gì bạn thấy. Hãy xem kỹ ở terminal.</p>
+          )}
+          <pre class={full ? 'pending-input expanded' : 'pending-input'} tabIndex={0}>{full && v.full ? v.full : v.text}</pre>
+          {v.long && (
+            <button type="button" class="btn-link" aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Thu gọn' : 'Xem đầy đủ'}</button>
+          )}
+          {v.blocks.map((b, i) => (
+            <details key={i} class="pending-block" open>
+              <summary>{b.label} <span class="muted">({lineCount(b.text)} dòng)</span></summary>
+              <pre class="pending-input" tabIndex={0}>{b.text === '' ? '(trống)' : b.text}</pre>
+            </details>
+          ))}
+        </>
       )}
       <label class="pending-field">
         <span class="muted">Lời nhắn khi từ chối (tuỳ chọn)</span>
         <input type="text" maxLength={500} value={msg} disabled={busy} onInput={(e) => setMsg((e.target as HTMLInputElement).value)} />
       </label>
       <div class="pending-actions">
-        <button type="button" class="btn-primary" disabled={busy} onClick={() => void run({ action: 'allow' })}>Cho phép</button>
+        <button type="button" class="btn-primary" disabled={busy || truncated} onClick={() => void run({ action: 'allow' })}>Cho phép</button>
         <button type="button" class="btn-danger" disabled={busy}
           onClick={() => void run(msg.trim() ? { action: 'deny', text: msg.trim() } : { action: 'deny' })}>Từ chối</button>
         <button type="button" class="btn-ghost" disabled={busy} onClick={() => void run({ action: 'terminal' })}>Để terminal</button>
