@@ -1,5 +1,7 @@
 # Crow's Nest
 
+[![CI](https://github.com/nguyenngoctrung007/crowsnest/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyenngoctrung007/crowsnest/actions/workflows/ci.yml)
+
 Crow's Nest is a local, read-only web portal that observes Claude Code on one machine: sessions, background jobs, subagents, git worktrees and token usage, across all your repos.
 
 If you run several Claude Code sessions at once, in different repos and worktrees, with background commands and subagents on top, it is hard to tell what is running, what is stuck waiting for your answer, and how many tokens it all costs. Crow's Nest reads the files Claude Code already writes and shows them in one page in your browser. It does not change anything in your Claude Code setup, apart from two optional actions listed under [Security model](#security-model).
