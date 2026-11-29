@@ -137,6 +137,10 @@ export class ClaudeCodeAdapter implements CollectorQueries {
   #liveWritten = '';
   #registry = new Map<string, RegistryEntry>();
   #alive = new Map<string, boolean>();
+  // In-memory only (never persisted): sessions this run saw alive, and the last registry timestamp per session.
+  #seenAlive = new Set<string>();
+  #regTs = new Map<string, number>();
+  #estimatedEnd = new Set<string>(); // endedAt is an estimate: refined once the transcripts were read
 
   #files = new Map<string, FileCursor>();
   #sessFiles = new Map<string, Set<string>>(); // session id -> transcript files seen
@@ -340,6 +344,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       message: optStr(payload.message), toolName: optStr(payload.tool_name), toolUseId: optStr(payload.tool_use_id), at: this.#now() };
     void this.#enqueue(async () => {
       const acc = this.#acc(sid);
+      if (event !== 'SessionEnd') this.#seenAlive.add(sid);
       if (cwd && !acc.hookCwd) { acc.hookCwd = cwd; this.#dirty.add(sid); }
       this.#applyStatus(acc, input);
       await this.#flush();
@@ -404,6 +409,10 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       }
       try { for (const tf of await listTaskFiles(this.#paths.tempRoot)) this.#noteTask(tf); } catch { /* temp unreadable */ }
       for (const acc of this.#sessions.values()) {
+        if (acc.st.status === 'ended' && this.#estimatedEnd.has(acc.id)) {
+          const est = maxOf(acc.lastActivityAt, this.#regTs.get(acc.id) ?? null);
+          if (est !== null && est !== acc.endedAt) { acc.endedAt = est; this.#dirty.add(acc.id); }
+        }
         if (!this.#registry.has(acc.id)) this.#applyStatus(acc, { source: 'registry', status: null, alive: false, at: this.#now() });
         this.#recheckJobs(acc);
       }
@@ -533,6 +542,8 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (this.#alive.get(id) !== alive) this.#recheckJobs(acc);
       this.#registry.set(id, e);
       this.#alive.set(id, alive);
+      if (alive) this.#seenAlive.add(id);
+      if (e.statusUpdatedAt != null) this.#regTs.set(id, e.statusUpdatedAt);
       this.#applyStatus(acc, { source: 'registry', status: e.status, alive, at, waitingFor: e.waitingFor, updatedAt: e.statusUpdatedAt });
     }
   }
@@ -573,10 +584,17 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (next === prev) return;
     acc.st = next;
     if (next.status === 'ended' && prev.status !== 'ended') {
-      acc.endedAt = this.#backfilling && input.source !== 'hook' ? (acc.lastActivityAt ?? this.#now()) : this.#now();
+      if (input.source === 'hook' || (!this.#backfilling && this.#seenAlive.has(acc.id))) acc.endedAt = this.#now();
+      else {
+        // Never seen alive by this run (backfill, or a stale registry file after a crash/reboot): the end time is
+        // unknown, so use the best estimate rather than "now".
+        acc.endedAt = maxOf(acc.lastActivityAt, this.#regTs.get(acc.id) ?? null) ?? this.#now();
+        this.#estimatedEnd.add(acc.id);
+      }
       for (const j of acc.openJobs) this.#jobRefresh.add(j);
     } else if (next.status !== 'ended') {
       acc.endedAt = null;
+      this.#estimatedEnd.delete(acc.id);
     }
     this.#dirty.add(acc.id);
   }
@@ -777,6 +795,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     }
     // R18d: transcript status input only for live reads (history says nothing about the current state).
     if (kind.kind === 'main' && parsedAny && !this.#backfilling) {
+      this.#seenAlive.add(sid);
       this.#applyStatus(acc, { source: 'transcript', pendingToolUseIds: t.pending.size,
         lastActivityAt: acc.lastActivityAt ?? 0, at: this.#now(), ...(newest !== undefined ? { activityAt: newest } : {}) });
     }
