@@ -117,7 +117,7 @@ Then turn on **Vắng mặt** in the top bar (for 1, 4, 8 or 24 hours). While it
 
 Each request waits up to 9 minutes. If you do nothing, turn away mode off, or stop Crow's Nest, the request is released and Claude Code carries on exactly as it would without Crow's Nest (the normal terminal prompt). With away mode off, the control hooks return at once and change nothing. Only interactive sessions are held: requests from headless/SDK runs, or from a session Crow's Nest does not know, pass straight through. Only one-off decisions are possible: there is no "always allow" and permission rules are never edited.
 
-On a session's page you can also **stop** a running session (two-step confirm) and **resume** an ended one in a new terminal (`claude --resume <id>` in the session's folder).
+On a session's page you can also **stop** a running session (two-step confirm) and **resume** an ended one in a new terminal (`claude --resume <id>` in the session's folder). `claude` is taken from your `PATH` or, if it is not there, from the newest installed Claude Code extension for VS Code.
 
 ## Status accuracy
 

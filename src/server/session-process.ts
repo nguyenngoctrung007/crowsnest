@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Session } from '../core/model.ts';
 
@@ -39,7 +39,10 @@ const envDir = (env: NodeJS.ProcessEnv, name: string): string | null => {
 
 // Absolute path of `claude`, looked up like CreateProcess would but ONLY in drive-absolute PATH entries (never the
 // current folder, never a relative entry), or null. A path cmd.exe could misread is refused as well.
-export function resolveClaude(env: NodeJS.ProcessEnv, exists: (p: string) => boolean): string | null {
+// Without a CLI on PATH (Claude Code used only through the VS Code extension), fall back to the native binary
+// bundled with the newest installed extension under %USERPROFILE%\.vscode\extensions.
+export function resolveClaude(env: NodeJS.ProcessEnv, exists: (p: string) => boolean,
+  listDir: (dir: string) => string[] = listOrEmpty): string | null {
   const exts = (envVar(env, 'PATHEXT') || DEFAULT_PATHEXT).split(';').map((e) => e.trim())
     .filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
   const dirs = (envVar(env, 'PATH') ?? '').split(';').map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
@@ -50,8 +53,26 @@ export function resolveClaude(env: NodeJS.ProcessEnv, exists: (p: string) => boo
       if (exists(p)) return CMD_UNSAFE.test(p) ? null : p;
     }
   }
+  const home = envDir(env, 'USERPROFILE');
+  if (home === null) return null;
+  const extDir = path.win32.join(home, '.vscode', 'extensions');
+  const versions = listDir(extDir)
+    .map((name) => ({ name, v: VSCODE_EXT.exec(name) }))
+    .filter((e): e is { name: string; v: RegExpExecArray } => e.v !== null)
+    .sort((a, b) => cmpVersion(b.v, a.v));
+  for (const { name } of versions) {
+    const p = path.win32.join(extDir, name, 'resources', 'native-binary', 'claude.exe');
+    if (exists(p)) return CMD_UNSAFE.test(p) ? null : p;
+  }
   return null;
 }
+
+const VSCODE_EXT = /^anthropic\.claude-code-(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-win32-[a-z0-9]+)?$/;
+const cmpVersion = (a: RegExpExecArray, b: RegExpExecArray): number =>
+  (Number(a[1]) - Number(b[1])) || (Number(a[2]) - Number(b[2])) || (Number(a[3]) - Number(b[3]));
+const listOrEmpty = (dir: string): string[] => {
+  try { return readdirSync(dir); } catch { return []; }
+};
 
 // The program + argv that open a terminal running `claude --resume <id>`.
 // wt: the inner command goes as separate argv items. wt splits its own command line into argv (double quotes group,

@@ -252,3 +252,17 @@ test('resume command line never runs a claude.cmd planted in the session folder'
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+
+test('resolveClaude falls back to the newest VS Code extension binary when PATH has no claude', () => {
+  const home = String.raw`C:\Users\u`;
+  const ext = String.raw`C:\Users\u\.vscode\extensions`;
+  const bin = (n: string) => [ext, n, 'resources', 'native-binary', 'claude.exe'].join('\\');
+  const names = ['anthropic.claude-code-2.1.9-win32-x64', 'anthropic.claude-code-2.1.10-win32-x64', 'evil.claude-code-9.9.9',
+    'anthropic.claude-code-3.0.0-win32-x64'];
+  const present = new Set([bin(names[0]!), bin(names[1]!)]); // 3.0.0 folder has no binary
+  const found = resolveClaude({ PATH: String.raw`C:\Windows`, USERPROFILE: home }, (p) => present.has(p),
+    (d) => (d === ext ? names : []));
+  assert.equal(found, bin('anthropic.claude-code-2.1.10-win32-x64'));
+  assert.equal(resolveClaude({ USERPROFILE: String.raw`.\x` }, () => true, () => names), null);
+  assert.equal(resolveClaude({ USERPROFILE: home }, () => false, () => names), null);
+});
