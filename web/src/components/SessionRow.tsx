@@ -1,7 +1,8 @@
 import type { Session } from '../api.ts';
 import { baseName, formatStamp, relativeAgo } from '../format.ts';
 import { sessionHref } from '../hooks.ts';
-import { Meta, ModelTag } from './Meta.tsx';
+import { Meta } from './Meta.tsx';
+import { ModelBadge } from './ModelBadge.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
 export const sessionTitle = (s: Session): string => s.name || baseName(s.cwd) || s.id.slice(0, 8);
@@ -22,7 +23,7 @@ export function SessionRow({ session: s, now, showDir = true }: { session: Sessi
         <SessionStamp session={s} />
         <Meta items={[
           showDir && dir !== sessionTitle(s) && dir,
-          <ModelTag model={s.model} />,
+          <ModelBadge model={s.model} />,
           s.status === 'waiting_for_user' && (s.waitingReason ?? 'đang chờ'),
           active !== null && relativeAgo(active, now),
         ]} />

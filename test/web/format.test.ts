@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelFamily, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -71,4 +71,12 @@ test('uniqueLabels keeps adding path segments until labels are unique', () => {
 test('formatStamp gives local dd/MM HH:mm', () => {
   assert.equal(formatStamp(new Date(2026, 10, 28, 14, 5).getTime()), '28/11 14:05');
   assert.equal(formatStamp(new Date(2026, 0, 3, 9, 7).getTime()), '03/01 09:07');
+});
+
+test('modelFamily maps ids', () => {
+  const table: [string | null, string][] = [
+    ['claude-opus-5-5', 'opus'], ['claude-sonnet-5-5', 'sonnet'], ['claude-3-5-haiku-20241022', 'haiku'],
+    ['claude-mythos-5-2', 'fable'], ['claude-fable-1', 'fable'], ['gpt-4', 'other'], ['', 'other'], [null, 'other'],
+  ];
+  for (const [id, want] of table) assert.equal(modelFamily(id), want, String(id));
 });

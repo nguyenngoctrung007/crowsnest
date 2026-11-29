@@ -1,0 +1,63 @@
+/* Design tokens (direction B: light, clean). Dark mode overrides the same variables.
+   All hex colors live ONLY in this file's :root blocks (enforced by test/web/csp-style.test.ts). */
+:root {
+  color-scheme: light dark;
+
+  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f1f3f6; --border: #e5e7eb; --border-strong: #d1d5db;
+  --text: #0f172a; --muted: #64748b; --accent: #2563eb; --accent-soft: #eff4ff; --on-accent: #ffffff; --focus: #2563eb;
+
+  --r: 10px; --r-sm: 6px; --r-pill: 999px;
+  --shadow: 0 1px 2px rgb(0 0 0 / .05);
+  --shadow-lg: 0 4px 12px rgb(15 23 42 / .08);
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+
+  /* Status: solid (dot, bar, left border) / bg / fg */
+  --c-waiting: #d97706; --c-waiting-bg: #fef3c7; --c-waiting-fg: #92400e;
+  --c-working: #2563eb; --c-working-bg: #dbeafe; --c-working-fg: #1d4ed8;
+  --c-idle: #64748b;    --c-idle-bg: #f1f5f9;    --c-idle-fg: #475569;
+  --c-ended: #94a3b8;   --c-ended-bg: #f1f5f9;   --c-ended-fg: #64748b;
+  --c-failed: #dc2626;  --c-failed-bg: #fee2e2;  --c-failed-fg: #b91c1c;
+  --c-succeeded: #16a34a; --c-succeeded-bg: #dcfce7; --c-succeeded-fg: #15803d;
+  --c-info-bg: #eff6ff; --c-info-fg: #1e40af;
+
+  /* Models: opus violet, sonnet green, haiku amber, fable rose, other slate */
+  --m-opus-bg: #ede9fe;   --m-opus-fg: #6d28d9;
+  --m-sonnet-bg: #dcfce7; --m-sonnet-fg: #15803d;
+  --m-haiku-bg: #fef3c7;  --m-haiku-fg: #92400e;
+  --m-fable-bg: #ffe4e6;  --m-fable-fg: #be123c;
+  --m-other-bg: #f1f5f9;  --m-other-fg: #475569;
+
+  /* Chart series */
+  --series-0: #2563eb; --series-1: #f59e0b; --series-2: #16a34a; --series-3: #8b5cf6;
+  --series-4: #e11d48; --series-5: #0891b2; --series-6: #64748b; --series-7: #a16207;
+  --chart-area: rgb(37 99 235 / .12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12; --surface: #14171e; --surface-2: #1b1f28; --border: #272b36; --border-strong: #363b49;
+    --text: #e6e8ee; --muted: #9aa3b2; --accent: #6ea0ff; --accent-soft: #172036; --on-accent: #0b0d12; --focus: #8db4ff;
+    --shadow: 0 1px 2px rgb(0 0 0 / .4);
+    --shadow-lg: 0 4px 14px rgb(0 0 0 / .45);
+
+    --c-waiting: #fbbf24; --c-waiting-bg: #3a2a08; --c-waiting-fg: #fcd34d;
+    --c-working: #6ea0ff; --c-working-bg: #15244a; --c-working-fg: #9dbfff;
+    --c-idle: #94a3b8;    --c-idle-bg: #20242e;    --c-idle-fg: #b6bfcd;
+    --c-ended: #64748b;   --c-ended-bg: #1b1f28;   --c-ended-fg: #8b95a5;
+    --c-failed: #f87171;  --c-failed-bg: #421515;  --c-failed-fg: #fca5a5;
+    --c-succeeded: #4ade80; --c-succeeded-bg: #12331f; --c-succeeded-fg: #86efac;
+    --c-info-bg: #14203a; --c-info-fg: #a5c0ff;
+
+    --m-opus-bg: #2a1d52;   --m-opus-fg: #c4b5fd;
+    --m-sonnet-bg: #12331f; --m-sonnet-fg: #86efac;
+    --m-haiku-bg: #3a2a08;  --m-haiku-fg: #fcd34d;
+    --m-fable-bg: #4a1522;  --m-fable-fg: #fda4af;
+    --m-other-bg: #20242e;  --m-other-fg: #b6bfcd;
+
+    --series-0: #6ea0ff; --series-1: #fbbf24; --series-2: #4ade80; --series-3: #a78bfa;
+    --series-4: #fb7185; --series-5: #22d3ee; --series-6: #94a3b8; --series-7: #d4a24a;
+    --chart-area: rgb(110 160 255 / .16);
+  }
+}
