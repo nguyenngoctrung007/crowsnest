@@ -208,3 +208,53 @@ test('dispose cancels a pending flush', () => {
   n.observe([waiting('a')]);
   assert.equal(timers.size, 0);
 });
+
+test('a permission request becomes a notice with the tool and its command', () => {
+  const { n, sent, fire } = setup();
+  n.observe([session('a', { name: 'api' })]);
+  n.noteControl({ id: 'p1', sessionId: 'a', kind: 'permission', toolName: 'Bash', toolInput: { command: 'npm run db:migrate' } });
+  fire();
+  assert.deepEqual(sent, [{ title: 'Cần cấp quyền · api', body: 'Bash: npm run db:migrate', sessionId: 'a' }]);
+});
+
+test('question and turn-end requests have their own wording', () => {
+  const { n, sent, fire } = setup();
+  n.observe([session('a', { name: 'api' })]);
+  n.noteControl({ id: 'q1', sessionId: 'a', kind: 'question', toolName: 'AskUserQuestion',
+    toolInput: { questions: [{ question: 'Dùng Postgres hay SQLite?' }] } });
+  fire();
+  n.noteControl({ id: 't1', sessionId: 'a', kind: 'turn_end', toolName: null, toolInput: null });
+  fire();
+  assert.deepEqual(sent.map((s) => [s.title, s.body]), [
+    ['Câu hỏi · api', 'Dùng Postgres hay SQLite?'],
+    ['Hết lượt · api', 'Gửi tin nhắn để Claude làm tiếp'],
+  ]);
+});
+
+test('a control request replaces the plain waiting notice for the same session', () => {
+  const { n, sent, fire } = setup();
+  n.arm();
+  n.observe([waiting('a', { name: 'api' })]);
+  n.noteControl({ id: 'p1', sessionId: 'a', kind: 'permission', toolName: 'Bash', toolInput: { command: 'ls' } });
+  fire();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.title, 'Cần cấp quyền · api');
+});
+
+test('several control requests batch into one notice', () => {
+  const { n, sent, fire } = setup();
+  n.observe([session('a', { name: 'api' }), session('b', { name: 'web' })]);
+  n.noteControl({ id: 'p1', sessionId: 'a', kind: 'permission', toolName: 'Bash', toolInput: {} });
+  n.noteControl({ id: 'p2', sessionId: 'b', kind: 'turn_end', toolName: null, toolInput: null });
+  fire();
+  assert.deepEqual(sent, [{ title: '2 yêu cầu cần bạn xử lý', body: 'api, web', sessionId: null }]);
+});
+
+test('redacts secrets in a permission command', () => {
+  const { n, sent, fire } = setup();
+  n.noteControl({ id: 'p1', sessionId: 'a', kind: 'permission', toolName: 'Bash',
+    toolInput: { command: 'curl -H "Authorization: Bearer sk-ant-api03-' + 'x'.repeat(40) + '"' } });
+  fire();
+  assert.match(sent[0]!.body, /\[REDACTED\]/);
+  assert.doesNotMatch(sent[0]!.body, /sk-ant/);
+});

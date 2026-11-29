@@ -1,0 +1,75 @@
+/* Away mode, "Cần bạn xử lý" cards, session actions. Colors come from tokens only. */
+
+/* Button hierarchy */
+.btn-primary, .btn-danger, .btn-ghost { font-weight: 600; padding: 6px var(--s4); }
+.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn-primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); filter: brightness(1.08); }
+.btn-danger { color: var(--c-failed-fg); border-color: var(--c-failed); background: var(--surface); }
+.btn-danger:hover:not(:disabled) { background: var(--c-failed-bg); border-color: var(--c-failed); }
+.btn-danger.solid { background: var(--c-failed); color: var(--surface); }
+.btn-danger.solid:hover:not(:disabled) { background: var(--c-failed); filter: brightness(1.08); }
+.btn-ghost { box-shadow: none; color: var(--muted); font-weight: 500; }
+.btn-link { border: 0; background: none; box-shadow: none; padding: 0; color: var(--accent); font-size: 0.8125rem; }
+.btn-link:hover:not(:disabled) { background: none; text-decoration: underline; }
+
+/* Section */
+.pending { margin: 0 0 var(--s5); }
+.pending-title { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s3); font-size: 1.125rem; color: var(--c-waiting-fg); }
+.pending-count { background: var(--c-waiting); color: var(--surface); border-radius: var(--r-pill); font-size: 0.8125rem; line-height: 1.5; padding: 0 9px; font-variant-numeric: tabular-nums; }
+.pending-cards { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+
+/* Card: amber like the waiting banner, but stronger */
+.pending-card {
+  background: var(--c-waiting-bg); color: var(--text); border: 1px solid var(--c-waiting); border-left-width: 5px;
+  border-radius: var(--r); box-shadow: var(--shadow-lg); padding: var(--s4); min-width: 0;
+  display: flex; flex-direction: column; gap: var(--s3);
+}
+.pending-head { display: flex; align-items: center; gap: var(--s3); min-width: 0; }
+.pending-kind { font-weight: 700; color: var(--c-waiting-fg); white-space: nowrap; }
+.pending-session { flex: 1; font-weight: 600; color: var(--text); }
+.pending-timer { margin-left: auto; font-size: 0.8125rem; font-variant-numeric: tabular-nums; color: var(--c-waiting-fg); background: var(--surface); border-radius: var(--r-pill); padding: 0 10px; white-space: nowrap; }
+.pending-timer.gone { color: var(--c-failed-fg); }
+.pending-tool { display: flex; align-items: center; gap: var(--s2); }
+.pending-tool-name { background: var(--surface); font-weight: 600; }
+.pending-input {
+  margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s2) var(--s3);
+  max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.8125rem/1.45 var(--mono);
+}
+.pending-last {
+  margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--border-strong);
+  border-radius: var(--r-sm); max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.pending-field { display: flex; flex-direction: column; gap: 2px; font-size: 0.8125rem; }
+.pending input[type="text"], .pending textarea {
+  font: inherit; font-size: 0.875rem; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm); padding: 6px var(--s3); width: 100%; resize: vertical;
+}
+.pending-q { border: 1px solid var(--c-waiting); border-radius: var(--r-sm); background: var(--surface); margin: 0; padding: var(--s2) var(--s3) var(--s3); min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.pending-q legend { padding: 0 var(--s1); font-weight: 600; }
+.pending-q-text { overflow-wrap: anywhere; }
+.pending-opt { display: flex; gap: var(--s2); align-items: flex-start; cursor: pointer; }
+.pending-opt input { margin-top: 4px; accent-color: var(--accent); }
+.pending-opt-label { display: block; font-weight: 500; }
+.pending-opt-desc { display: block; font-size: 0.8125rem; }
+.pending-actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.pending-error { margin: 0; color: var(--c-failed-fg); background: var(--surface); border: 1px solid var(--c-failed); border-radius: var(--r-sm); padding: var(--s1) var(--s3); font-size: 0.8125rem; }
+
+/* Session page actions */
+.session-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+
+/* Topbar away switch + popover */
+.away { position: relative; align-self: center; }
+.away-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; font-weight: 500; border-radius: var(--r-pill); padding: 2px 12px; box-shadow: none; color: var(--muted); white-space: nowrap; }
+.away-dot { width: 8px; height: 8px; border-radius: 50%; border: 2px solid currentColor; }
+.away-btn.on { background: var(--c-waiting-bg); color: var(--c-waiting-fg); border-color: var(--c-waiting); font-weight: 600; }
+.away-btn.on:hover:not(:disabled) { background: var(--c-waiting-bg); border-color: var(--c-waiting); }
+.away-btn.on .away-dot { background: var(--c-waiting); border-color: var(--c-waiting); }
+.away-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: 320px; max-width: calc(100vw - 2 * var(--s4));
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow-lg);
+  padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3);
+}
+.away-lead, .away-hint { margin: 0; font-size: 0.8125rem; color: var(--muted); }
+.away-actions { display: flex; gap: var(--s2); }
+.away-error { margin: 0; color: var(--c-failed-fg); font-size: 0.8125rem; }
+@media (max-width: 640px) { .away-pop { position: fixed; top: auto; left: var(--s4); right: var(--s4); width: auto; max-width: none; margin-top: var(--s2); } }

@@ -12,7 +12,13 @@ export interface NotifierOptions {
   maxPerMinute?: number;
 }
 
-interface Pending { kind: 'waiting' | 'job'; sessionId: string; job?: Job }
+// A request held by the control hub (away mode), as far as a notice needs it.
+export interface ControlNotice {
+  id: string; sessionId: string; kind: 'permission' | 'question' | 'turn_end';
+  toolName: string | null; toolInput: unknown;
+}
+
+interface Pending { kind: 'waiting' | 'job' | 'control'; sessionId: string; job?: Job; control?: ControlNotice }
 
 const MAX_LABELS = 3;
 const MINUTE_MS = 60_000;
@@ -69,6 +75,12 @@ export class Notifier {
 
   arm(): void { this.armed = true; }
 
+  // Control requests are live by nature (a hook is waiting on them), so they need no arming.
+  noteControl(c: ControlNotice): void {
+    if (this.disposed) return;
+    this.enqueue('c:' + c.id, { kind: 'control', sessionId: c.sessionId, control: c });
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.timer !== null) this.clearTimer(this.timer);
@@ -84,8 +96,11 @@ export class Notifier {
   private flush(): void {
     this.timer = null;
     // A session that stopped waiting (answered, ended) before the window closed needs no notice.
-    const events = [...this.pending.values()].filter(
-      (e) => e.kind === 'job' || this.sessions.get(e.sessionId)?.status === 'waiting_for_user');
+    // A control request already says what the session waits for, so its plain "waiting" event is redundant.
+    const all = [...this.pending.values()];
+    const withControl = new Set(all.filter((e) => e.kind === 'control').map((e) => e.sessionId));
+    const events = all.filter((e) => e.kind !== 'waiting'
+      || (!withControl.has(e.sessionId) && this.sessions.get(e.sessionId)?.status === 'waiting_for_user'));
     this.pending.clear();
     if (events.length === 0) return;
 
@@ -104,6 +119,21 @@ export class Notifier {
     return snippet(raw, 120) || sessionId.slice(0, 8);
   }
 
+  private composeControl(c: ControlNotice, label: string): Notice {
+    const input = (c.toolInput ?? {}) as Record<string, unknown>;
+    const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+    if (c.kind === 'permission') {
+      const what = str(input.command) ?? str(input.file_path) ?? str(input.url) ?? '';
+      const body = snippet(what ? `${c.toolName ?? 'Tool'}: ${what}` : (c.toolName ?? 'Tool'), 120) || 'Tool';
+      return { title: `Cần cấp quyền · ${label}`, body, sessionId: c.sessionId };
+    }
+    if (c.kind === 'question') {
+      const first = Array.isArray(input.questions) ? (input.questions[0] as Record<string, unknown> | undefined) : undefined;
+      return { title: `Câu hỏi · ${label}`, body: snippet(str(first?.question), 120) || 'Claude đang hỏi bạn', sessionId: c.sessionId };
+    }
+    return { title: `Hết lượt · ${label}`, body: 'Gửi tin nhắn để Claude làm tiếp', sessionId: c.sessionId };
+  }
+
   private compose(events: Pending[]): Notice {
     if (events.length === 1) {
       const e = events[0];
@@ -111,6 +141,7 @@ export class Notifier {
       if (e.kind === 'job') {
         return { title: `Job lỗi · ${label}`, body: snippet(e.job?.description, 120) || 'Job nền', sessionId: e.sessionId };
       }
+      if (e.kind === 'control' && e.control) return this.composeControl(e.control, label);
       const s = this.sessions.get(e.sessionId);
       const model = s?.model ? ` · ${snippet(s.model, 120)}` : '';
       return {
@@ -122,7 +153,9 @@ export class Notifier {
     const n = events.length;
     const allWaiting = events.every((e) => e.kind === 'waiting');
     const allJobs = events.every((e) => e.kind === 'job');
-    const title = allWaiting ? `${n} session đang chờ bạn` : allJobs ? `${n} job lỗi` : `${n} việc cần bạn xem`;
+    const allControl = events.every((e) => e.kind === 'control');
+    const title = allWaiting ? `${n} session đang chờ bạn` : allJobs ? `${n} job lỗi`
+      : allControl ? `${n} yêu cầu cần bạn xử lý` : `${n} việc cần bạn xem`;
     const labels = events.map((e) => this.label(e.sessionId));
     const shown = labels.slice(0, MAX_LABELS).join(', ');
     const body = n > MAX_LABELS ? `${shown}, +${n - MAX_LABELS}` : shown;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { fetchOverview, type EventView, type JobView, type OverviewResp, type Session, type Workspace } from './api.ts';
+import { EMPTY_CONTROL, fetchControl, isControlState, fetchOverview, type ControlState, type EventView, type JobView, type OverviewResp, type Session, type Workspace } from './api.ts';
 import { useRefetch } from './hooks.ts';
 import type { RecordView } from '../../src/server/views.ts';
 
@@ -76,6 +76,21 @@ const conn = { connected: false, resyncs: 0 };
 const connListeners = new Set<() => void>();
 const notifyConn = (): void => { for (const fn of connListeners) fn(); };
 
+// Away mode + pending approvals (pushed over SSE as `control`, snapshot via GET /api/control).
+let control: ControlState = EMPTY_CONTROL;
+const controlListeners = new Set<() => void>();
+export function setControl(c: ControlState): void {
+  control = c;
+  for (const fn of controlListeners) fn();
+}
+export async function refreshControl(): Promise<void> {
+  try { const c = await fetchControl(); if (isControlState(c)) setControl(c); } catch { /* keep the last state */ }
+}
+export function useControl(): ControlState {
+  useTick((fn) => { controlListeners.add(fn); return () => { controlListeners.delete(fn); }; });
+  return control;
+}
+
 let started = false;
 let attempts = 0;
 let opened = false;
@@ -88,7 +103,14 @@ function connect(): void {
     if (opened) conn.resyncs++; // the first open needs no refetch: views load their own snapshot on mount
     opened = true;
     notifyConn();
+    void refreshControl(); // the SSE stream only pushes changes: take a snapshot on every (re)open
   };
+  es.addEventListener('control', (ev) => {
+    try {
+      const data: unknown = JSON.parse((ev as MessageEvent<string>).data);
+      if (isControlState(data)) setControl(data);
+    } catch { /* ignore a malformed frame */ }
+  });
   es.addEventListener('records', (ev) => {
     try {
       const data: unknown = JSON.parse((ev as MessageEvent<string>).data);

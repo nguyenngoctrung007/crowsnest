@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect } from 'preact/hooks';
+import { AwayControl } from './components/AwayControl.tsx';
 import { Overview } from './views/Overview.tsx';
 import { SessionDetail } from './views/SessionDetail.tsx';
 import { Usage } from './views/Usage.tsx';
@@ -34,6 +35,7 @@ function App() {
         <nav aria-label="Chính">
           {NAV.map((n) => <a key={n.name} href={n.href} aria-current={current === n.name ? 'page' : undefined}>{n.label}</a>)}
         </nav>
+        <AwayControl />
         {today && <span class="topbar-today" title="Token hôm nay">{formatTokens(today.headline)} token hôm nay</span>}
         <span class={connected ? 'live on' : 'live off'} role="status">{connected ? 'Live' : 'Mất kết nối'}</span>
       </header>

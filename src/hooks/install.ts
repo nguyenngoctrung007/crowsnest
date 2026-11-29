@@ -35,29 +35,47 @@ export function isOurs(command: unknown): boolean {
   return c.includes('crowsnest') && c.includes('hooks/hook-client');
 }
 
+// Control entries (permission / question / turn-end answers from the dashboard) run a different client.
+export function isOursControl(command: unknown): boolean {
+  if (typeof command !== 'string') return false;
+  const c = command.replaceAll('\\', '/').toLowerCase();
+  return c.includes('crowsnest') && c.includes('hooks/control-client');
+}
+
+export const CONTROL_HOOKS: readonly { event: string; matcher: string }[] = [
+  { event: 'PermissionRequest', matcher: '' },
+  { event: 'PreToolUse', matcher: 'AskUserQuestion' },
+  { event: 'Stop', matcher: '' },
+];
+
+type Pred = (command: unknown) => boolean;
+const either: Pred = (c) => isOurs(c) || isOursControl(c);
+
 function isObject(v: unknown): v is Json {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-function isOurHook(h: unknown): boolean {
-  return isObject(h) && isOurs(h.command);
+function isHookWhere(h: unknown, pred: Pred): boolean {
+  return isObject(h) && pred(h.command);
 }
 
-function entryIsOurs(entry: unknown): boolean {
-  return isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(isOurHook);
+function entryWhere(entry: unknown, pred: Pred): boolean {
+  return isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some((h) => isHookWhere(h, pred));
 }
+
+const entryIsOurs = (entry: unknown): boolean => entryWhere(entry, isOurs);
 
 // Removes only our commands; a group that also holds user commands keeps them.
-function stripOurs(list: unknown[]): { kept: unknown[]; removed: number } {
+function stripOurs(list: unknown[], pred: Pred = isOurs): { kept: unknown[]; removed: number } {
   const kept: unknown[] = [];
   let removed = 0;
   for (const entry of list) {
-    if (!entryIsOurs(entry)) {
+    if (!entryWhere(entry, pred)) {
       kept.push(entry);
       continue;
     }
     const e = entry as Json;
-    const rest = (e.hooks as unknown[]).filter((h) => !isOurHook(h));
+    const rest = (e.hooks as unknown[]).filter((h) => !isHookWhere(h, pred));
     removed += (e.hooks as unknown[]).length - rest.length;
     if (rest.length > 0) kept.push({ ...e, hooks: rest });
   }
@@ -123,6 +141,7 @@ export function installHooks(
   settingsFile: string,
   command: string,
   now: () => Date = () => new Date(),
+  opts: { controlCommand?: string } = {},
 ): { backupFile: string | null; added: number } {
   const existing = loadSettings(settingsFile);
   const settings: Json = existing ?? {};
@@ -145,6 +164,26 @@ export function installHooks(
     hooks[event] = [...kept, { matcher: '', hooks: [{ type: 'command', command, timeout: 2 }] }];
     added++;
   }
+  if (opts.controlCommand !== undefined) {
+    const controlCommand = opts.controlCommand;
+    for (const { event, matcher } of CONTROL_HOOKS) {
+      const list = (hooks[event] as unknown[] | undefined) ?? [];
+      const ours = list.filter((e) => entryWhere(e, isOursControl));
+      if (
+        ours.length === 1 &&
+        isObject(ours[0]) &&
+        ours[0].matcher === matcher &&
+        (ours[0].hooks as unknown[]).length === 1 &&
+        (ours[0].hooks as Json[])[0].command === controlCommand &&
+        (ours[0].hooks as Json[])[0].timeout === 600
+      ) {
+        continue;
+      }
+      const { kept } = stripOurs(list, isOursControl);
+      hooks[event] = [...kept, { matcher, hooks: [{ type: 'command', command: controlCommand, timeout: 600 }] }];
+      added++;
+    }
+  }
   if (added === 0) return { backupFile: null, added: 0 };
 
   const backupFile = existing !== null ? backup(settingsFile, now()) : null;
@@ -163,7 +202,7 @@ export function uninstallHooks(
 
   let removed = 0;
   for (const [event, list] of Object.entries(hooks)) {
-    const res = stripOurs(list as unknown[]);
+    const res = stripOurs(list as unknown[], either);
     removed += res.removed;
     if (res.kept.length === 0 && (list as unknown[]).length > 0) delete hooks[event];
     else hooks[event] = res.kept;

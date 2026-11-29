@@ -124,6 +124,14 @@ Static files for the UI are served from `dist/web` by `static.ts`.
 
 `src/hooks/install.ts` edits `settings.json` (backup first, only touches entries it owns). `src/hooks/hook-client.ts` is the command Claude Code runs per event: it reads the payload from stdin and posts it to the local server with the token, silently and within a strict time budget.
 
+## Control (away mode)
+
+Control uses a second, opt-in hook client, `src/hooks/control-client.ts`, registered by `hooks install --control` for `PermissionRequest`, `PreToolUse` (matcher `AskUserQuestion`) and `Stop` with a 600 s timeout. It posts the payload to `/api/hooks/claude-code/control` and prints whatever decision object the server returns, or nothing.
+
+`src/server/control.ts` (`ControlHub`) owns away mode and the held requests, in memory only. With away mode off, `hold()` returns at once; with it on, the request is kept as a `PendingView` until the dashboard resolves it (`/api/control/pending/<id>`), away mode ends, the hook disconnects, or 540 s pass. A resolution becomes exactly the JSON Claude Code expects for that event (allow/deny, a `PreToolUse` deny whose reason carries the answer, or a `Stop` block whose reason is the next instruction). State changes go out as the SSE event `control`, and `main.ts` turns each new request into a notice.
+
+`src/server/session-process.ts` stops a session (registry check, then `taskkill`) and resumes one (`claude --resume <id>` in a new terminal). The server receives it from `main.ts`, so the server never imports an adapter.
+
 ## Notifications
 
 `src/notify/notifier.ts` watches the records `store.apply` reports as changed and turns status transitions (a session entering `waiting_for_user`, a job entering `failed`) into notices. It records state silently until `arm()`, which `main.ts` calls once the collector's initial scan has finished, so nothing already true at startup is announced. Notices within a short window are batched and rate-limited. `src/notify/windows-toast.ts` shows them as Windows toasts through `powershell.exe` with a fixed encoded script; the notice text travels on stdin as JSON. Being agent-agnostic, it works for any adapter.
@@ -150,7 +158,7 @@ src/
   adapters/claude/   Claude Code adapter: registry, transcripts, tasks, status
   collector/         collector that combines adapters, and the git probe
   hooks/             hooks installer and the hook client Claude Code runs
-  notify/            status-transition notifier and the Windows toast sender
+  notify/            status-transition notifier and the Windows toast sender (control requests too)
   server/            HTTP server, security checks, routes, SSE, static files, usage
   server/store/      SQLite schema and store
   cli/               command-line entry: server start, hooks, autostart
