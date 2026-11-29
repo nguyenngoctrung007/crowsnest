@@ -844,3 +844,52 @@ test('startup GC removes rescan markers of vanished files only', async () => {
     assert.ok(names.includes('sessions') && !names.includes('gone.jsonl'));
   });
 });
+
+const EA = 'cccccccc-3333-4333-8333-cccccccccccc';
+async function addSession(e: Env, pid: number, lastTs: number, regStatusAt: number | null): Promise<void> {
+  const dir = path.join(e.paths.projectsDir, 'EA--ended-at');
+  await fs.mkdir(dir, { recursive: true });
+  const line = (type: string, ts: number) => JSON.stringify({ type, uuid: `u${ts}`, timestamp: new Date(ts).toISOString(), cwd: '/w',
+    version: '2.1.332', entrypoint: 'cli', sessionId: EA, message: { role: type, content: 'hi' } });
+  await fs.writeFile(path.join(dir, `${EA}.jsonl`), [line('user', lastTs - 60_000), line('user', lastTs)].join('\n') + '\n');
+  await fs.writeFile(path.join(e.paths.sessionsDir, `${pid}.json`), JSON.stringify({ pid, sessionId: EA, cwd: '/w', kind: 'interactive',
+    entrypoint: 'cli', status: 'idle', ...(regStatusAt === null ? {} : { updatedAt: regStatusAt, statusUpdatedAt: regStatusAt }) }));
+}
+
+test('a dead registry entry never seen alive ends at the last activity, not now (and is outside the recent window)', async () => {
+  await withEnv(async (e) => {
+    const last = NOW - 3 * 3600_000;
+    await addSession(e, 333, last, NOW - 5 * 3600_000);
+    await running(e, async (_a, s) => {
+      await waitFor(() => s.session(EA)?.status === 'ended');
+      const c = s.session(EA)!;
+      assert.equal(c.endedAt, last, 'max(last activity, registry timestamp)');
+      assert.ok(c.endedAt! < NOW - 3600_000, 'not in the overview recently-ended hour');
+    }, 50);
+  });
+});
+
+test('a session seen alive this run that then dies ends at now', async () => {
+  await withEnv(async (e) => {
+    await addSession(e, 333, NOW - 3 * 3600_000, NOW - 3 * 3600_000);
+    e.alive.add(333);
+    await running(e, async (_a, s) => {
+      await waitFor(() => s.session(EA)?.pid === 333 && s.session(EA)!.status !== 'ended');
+      e.now.t = NOW + 7000;
+      e.alive.delete(333);
+      await waitFor(() => s.session(EA)?.status === 'ended');
+      assert.equal(s.session(EA)!.endedAt, NOW + 7000);
+    }, 50);
+  });
+});
+
+test('SessionEnd hook always ends at the hook time', async () => {
+  await withEnv(async (e) => {
+    await running(e, async (a, s) => {
+      e.now.t = NOW + 9000;
+      a.ingestHook({ session_id: 'hook-only', hook_event_name: 'SessionEnd', cwd: '/w' });
+      await waitFor(() => s.session('hook-only')?.status === 'ended');
+      assert.equal(s.session('hook-only')!.endedAt, NOW + 9000);
+    });
+  });
+});
