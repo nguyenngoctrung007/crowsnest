@@ -208,3 +208,8 @@ test('secret straddling the cut leaves no prefix, even mid-secret', () => {
     for (const f of frags) assert.ok(!out.includes(f), `${secret}: ${f} in ${out.slice(-40)}`);
   }
 });
+
+test('a bare secret containing a few slashes (AWS secret key shape) is still redacted whole', () => {
+  const key = 'wJalrXUtnFEMI' + '/K7MDENG/' + 'bPxRfiCYEXAMPLEKEY9q';
+  assert.equal(redact(`secret is ${key} ok`), 'secret is [REDACTED] ok');
+});
