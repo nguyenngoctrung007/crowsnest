@@ -110,6 +110,9 @@ function looksSecret(token: string): boolean {
 // A candidate containing path separators is judged per segment, so a long file path is not one "token".
 function redactCandidate(tok: string): string {
   if (!/[\/]/.test(tok)) return looksSecret(tok) ? REDACTED : tok;
+  // Bare secrets can contain a few '/' (an AWS secret key is 40 base64 chars incl. '/'): judge those whole.
+  // Only something with 3+ separators is treated as a path and judged per segment.
+  if ((tok.match(/[\/]/g) ?? []).length < 3 && looksSecret(tok)) return REDACTED;
   return tok.split(/([\/])/).map((seg, i) => (i % 2 === 0 && looksSecret(seg) ? REDACTED : seg)).join('');
 }
 
