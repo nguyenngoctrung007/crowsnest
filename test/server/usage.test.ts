@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Usage } from '../../src/core/model.ts';
 import { loadPricing, priceFor, type Price } from '../../src/server/pricing.ts';
-import { burnRate, dayBreakdown, groupBy, repoResolver, totals } from '../../src/server/usage.ts';
+import { activityBuckets, burnRate, dayBreakdown, groupBy, repoResolver, totals } from '../../src/server/usage.ts';
 
 const PRICE: Price = { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 }; // USD per 1M tokens
 const table: Record<string, Price> = { 'model-a': PRICE };
@@ -246,4 +246,43 @@ test('group by repo folds a subfolder workspace into its repo root; keys fall ba
     [['(none)', 16], ['c:\\unknown', 8], ['c:\\plain', 4], ['c:\\r', 3]]);
   assert.equal(groupBy(rows, 'workspace', table).length, 5, 'split=workspace unchanged');
   assert.equal(dayBreakdown(rows, 'repo', table, 'UTC', undefined, repoOf)[0]!.series.length, 4);
+});
+
+test('activityBuckets places rows into 5-minute buckets, oldest first', () => {
+  const now = 10_000_000_000;
+  const rows = [
+    row({ timestamp: now - 60_000, inputTokens: 1 }), // 1 min ago -> newest bucket
+    row({ timestamp: now - 7 * 60_000, outputTokens: 2 }), // 7 min ago -> second newest
+    row({ timestamp: now - 59 * 60_000, cacheCreationTokens: 4 }), // 59 min ago -> oldest bucket
+  ];
+  const b = activityBuckets(rows, now);
+  assert.equal(b.length, 12);
+  assert.equal(b[11], 1);
+  assert.equal(b[10], 2);
+  assert.equal(b[0], 4);
+  assert.equal(b.reduce((a, x) => a + x, 0), 7);
+});
+
+test('activityBuckets ignores rows older than the window and in the future', () => {
+  const now = 10_000_000_000;
+  const rows = [
+    row({ timestamp: now - 60 * 60_000, inputTokens: 100 }), // exactly one hour old: outside (now - 1h, now]
+    row({ timestamp: now - 2 * 60 * 60_000, inputTokens: 100 }),
+    row({ timestamp: now + 1, inputTokens: 100 }),
+    row({ timestamp: now, inputTokens: 5 }), // now itself is inside
+  ];
+  const b = activityBuckets(rows, now);
+  assert.equal(b.reduce((a, x) => a + x, 0), 5);
+  assert.equal(b[11], 5);
+});
+
+test('activityBuckets excludes cacheRead', () => {
+  const now = 10_000_000_000;
+  const b = activityBuckets([row({ timestamp: now - 1000, inputTokens: 10, outputTokens: 20, cacheCreationTokens: 30, cacheReadTokens: 999, thinkingTokens: 7 })], now);
+  assert.equal(b[11], 60);
+});
+
+test('activityBuckets returns zeros for no rows', () => {
+  const b = activityBuckets([], 10_000_000_000);
+  assert.deepEqual(b, new Array(12).fill(0));
 });

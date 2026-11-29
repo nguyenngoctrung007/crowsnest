@@ -364,6 +364,25 @@ test('events paging limit capped at 500', async () => {
   } finally { await c.close(); }
 });
 
+test('overview includes activity for live sessions only', async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
+    c.store.apply([
+      { kind: 'session', value: session() },
+      { kind: 'session', value: session({ id: 'gone', status: 'ended', endedAt: now - 60_000 }) },
+      { kind: 'usage', value: usage({ timestamp: now - 60_000, inputTokens: 100, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 }) },
+      { kind: 'usage', value: usage({ messageId: 'm2', sessionId: 'gone', timestamp: now - 60_000, inputTokens: 50 }) },
+    ]);
+    const o = json(await send(c.port, '/api/overview'));
+    assert.deepEqual(Object.keys(o.activity), ['s1']);
+    assert.equal(o.activity.s1.buckets.length, 12);
+    assert.equal(o.activity.s1.buckets[11], 100);
+    assert.equal(typeof o.activity.s1.burnRate, 'number');
+    assert.equal(o.activity.s1.burnRate, 100);
+  } finally { await c.close(); }
+});
+
 test('overview, workspaces and usage endpoints', async () => {
   const c = await setup({ tz: 'Asia/Ho_Chi_Minh' });
   try {
