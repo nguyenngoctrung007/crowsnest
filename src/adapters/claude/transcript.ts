@@ -10,6 +10,8 @@ export interface ParseContext {
   // Callers own both maps and must prune them (e.g. drop entries older than 24 h) so they cannot grow unbounded.
   toolStarts?: Map<string, number>; // tool_use_id -> tool_use timestamp (ms)
   backgroundCommands?: Map<string, string>; // tool_use_id -> command description, for run_in_background Bash
+  // tool_use_id -> subagent job started by that Agent/Task call, so an is_error tool_result can fail it. Same pruning duty.
+  subagentJobs?: Map<string, { description: string | null; startedAt: number | null }>;
 }
 /**
  * Per-line result. sessionPatch.startedAt/lastActivityAt are this line's timestamp: consumers must apply
@@ -116,9 +118,11 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
         if (name === 'Bash' && input.run_in_background === true) {
           ctx.backgroundCommands?.set(id, snippet(str(input.command)) ?? '');
         } else if (name === 'Agent' || name === 'Task') {
+          const description = snippet(str(input.description) ?? str(input.prompt));
+          ctx.subagentJobs?.set(id, { description, startedAt: ts });
           out.records.push({ kind: 'job', value: {
             id, sessionId: ctx.sessionId, kind: 'subagent',
-            description: snippet(str(input.description) ?? str(input.prompt)),
+            description,
             status: 'running', exitCode: null, startedAt: ts, endedAt: null, outputRef: null,
           } satisfies Job });
         }
@@ -141,6 +145,17 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
           out.pendingToolUseIds.remove.push(id);
           const start = ctx.toolStarts?.get(id);
           if (start !== undefined && ts !== null) durationMs = Math.max(0, ts - start);
+          const sub = ctx.subagentJobs?.get(id);
+          if (sub !== undefined) {
+            // A refused/failed Agent launch never produces a subagent transcript: nothing else would complete the job.
+            if (b.is_error === true) {
+              out.records.push({ kind: 'job', value: {
+                id, sessionId: ctx.sessionId, kind: 'subagent', description: sub.description,
+                status: 'failed', exitCode: null, startedAt: sub.startedAt, endedAt: ts, outputRef: null,
+              } satisfies Job });
+            }
+            ctx.subagentJobs?.delete(id);
+          }
           const bgCommand = ctx.backgroundCommands?.get(id);
           if (bgCommand !== undefined) {
             const tur = raw.toolUseResult;

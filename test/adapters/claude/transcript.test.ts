@@ -197,3 +197,26 @@ test('thinking-only assistant line yields usage but no event (intended)', () => 
   assert.equal(usages(p).length, 1);
   assert.equal(events(p).length, 0);
 });
+
+const agentUse = (id: string, ts: string): string => JSON.stringify({ type: 'assistant', timestamp: ts,
+  message: { role: 'assistant', id: 'm1', content: [{ type: 'tool_use', id, name: 'Agent', input: { description: 'Explore it', prompt: 'p' } }] } });
+const toolResult = (id: string, ts: string, isError: boolean): string => JSON.stringify({ type: 'user', timestamp: ts,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'refused', ...(isError ? { is_error: true } : {}) }] } });
+
+test('an is_error tool_result for an Agent launch emits a failed subagent job ended at that line', () => {
+  const ctx = mkCtx({ subagentJobs: new Map() });
+  parseTranscriptLine(agentUse('toolu_x', '2026-01-01T10:00:00.000Z'), 0, ctx);
+  const p = parseTranscriptLine(toolResult('toolu_x', '2026-01-01T10:00:03.000Z', true), 1, ctx);
+  assert.deepEqual(jobs(p), [{
+    id: 'toolu_x', sessionId: 'sess-1', kind: 'subagent', description: 'Explore it', status: 'failed', exitCode: null,
+    startedAt: Date.parse('2026-01-01T10:00:00.000Z'), endedAt: Date.parse('2026-01-01T10:00:03.000Z'), outputRef: null,
+  }]);
+  assert.equal(ctx.subagentJobs!.size, 0, 'entry removed');
+});
+
+test('a successful or unrelated tool_result does not fail the subagent job', () => {
+  const ctx = mkCtx({ subagentJobs: new Map() });
+  parseTranscriptLine(agentUse('toolu_x', '2026-01-01T10:00:00.000Z'), 0, ctx);
+  assert.equal(jobs(parseTranscriptLine(toolResult('toolu_x', '2026-01-01T10:00:03.000Z', false), 1, ctx)).length, 0);
+  assert.equal(jobs(parseTranscriptLine(toolResult('toolu_other', '2026-01-01T10:00:04.000Z', true), 2, ctx)).length, 0);
+});

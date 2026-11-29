@@ -614,3 +614,53 @@ test('jobs set to unknown because their session died are re-evaluated when the s
     await waitFor(() => s.job('running')!.status === 'running', 2000);
   }, 50));
 });
+
+const C = 'cccccccc-3333-4333-8333-cccccccccccc';
+const asstAgent = (ts: string) => JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: C, cwd: 'C:\\demo\\app',
+  message: { role: 'assistant', id: 'mc1', content: [{ type: 'tool_use', id: 'toolu_refused', name: 'Agent', input: { description: 'Try it' } }] } });
+const userErr = (ts: string) => JSON.stringify({ type: 'user', timestamp: ts, sessionId: C,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_refused', is_error: true, content: 'refused' }] } });
+
+test('an errored Agent launch ends as a failed job and a later re-read does not revive it', async () => {
+  await withEnv(async (e) => {
+    const dir = path.join(e.paths.projectsDir, 'C--demo-app');
+    await fs.mkdir(dir, { recursive: true });
+    const f = path.join(dir, `${C}.jsonl`);
+    const t1 = '2026-11-28T04:00:00.000Z', t2 = '2026-11-28T04:00:02.000Z';
+    await fs.writeFile(f, asstAgent(t1) + '\n' + userErr(t2) + '\n');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.exitCode, j.endedAt, j.kind], ['failed', null, Date.parse(t2), 'subagent']);
+      assert.equal(s.of('job').filter((x) => x.id === 'toolu_refused').at(-1)!.status, 'failed');
+    });
+    // second start: cursors at EOF, nothing new for that job and it stays failed
+    const a2 = adapter(e); const s2 = new Sink();
+    await a2.start(s2);
+    try { assert.ok(s2.of('job').filter((x) => x.id === 'toolu_refused').every((x) => x.status === 'failed')); }
+    finally { await a2.stop(); }
+  });
+});
+
+test('startup repair sets stale open jobs of a dead session to unknown, leaves fresh ones and live sessions alone', async () => {
+  await withEnv(async (e) => {
+    const old = NOW - 25 * 3600_000, fresh = NOW - 3600_000;
+    const acc = (id: string, pid: number | null, jobs: string[]) => JSON.stringify({ id, name: null, pid, lastPid: pid, startedAt: old,
+      lastActivityAt: old, endedAt: null, model: null, reg: null, tx: { entrypoint: null, version: null, cwd: null },
+      hookCwd: null, st: { status: 'idle' }, openJobs: jobs });
+    const job = (id: string, sid: string, startedAt: number) => JSON.stringify({ job: { id, sessionId: sid, kind: 'subagent',
+      description: 'd', status: 'running', exitCode: null, startedAt, endedAt: null, outputRef: null } });
+    e.cursors.set('claude:session:dead', acc('dead', 999, ['old1', 'new1']));
+    e.cursors.set('claude:job:old1', job('old1', 'dead', old));
+    e.cursors.set('claude:job:new1', job('new1', 'dead', fresh));
+    e.cursors.set('claude:session:alive', acc('alive', 111, ['old2']));
+    e.cursors.set('claude:job:old2', job('old2', 'alive', old));
+    await running(e, async (_a, s) => {
+      assert.deepEqual([s.job('old1')!.status, s.job('old1')!.endedAt], ['unknown', null]);
+      assert.equal(s.job('new1'), undefined, 'fresh job untouched');
+      assert.equal(s.job('old2'), undefined, 'live session untouched');
+      const persisted = JSON.parse(e.cursors.get('claude:session:dead')!) as { openJobs: string[]; unknownJobs: string[] };
+      assert.deepEqual([persisted.openJobs, persisted.unknownJobs], [['new1'], ['old1']]);
+      assert.equal((JSON.parse(e.cursors.get('claude:job:old1')!) as { job: Job }).job.status, 'unknown');
+    });
+  });
+});

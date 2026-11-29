@@ -70,7 +70,7 @@ interface SessAcc {
   unknownJobs?: string[]; // ids of jobs set to 'unknown' (session died): re-checked when the session lives again
 }
 // In-memory parser state, per session (pruned after 24 h, dropped when the session ends).
-interface Transient { pending: Set<string>; toolStarts: Map<string, number>; bg: Map<string, string> }
+interface Transient { pending: Set<string>; toolStarts: Map<string, number>; bg: Map<string, string>; agents: Map<string, { description: string | null; startedAt: number | null }> }
 // Persisted per-job record (key claude:job:<id>).
 interface JobBlob { job: Job; metaPath?: string; syncDoneAt?: number }
 interface JobAux { metaMtime?: number; finished?: boolean; taskMtime?: number; exitCode?: number | null }
@@ -175,6 +175,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       const live = parseJson(this.#cursors.get(K.live));
       if (Array.isArray(live)) for (const id of live) if (typeof id === 'string') this.#live.add(id);
       this.#liveWritten = JSON.stringify([...this.#live].sort());
+      this.#repairStaleJobs();
     });
     await this.#enqueue(() => this.#backfill());
     if (this.#stopped) return;
@@ -280,6 +281,39 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (Array.isArray(live)) del.push([K.live, JSON.stringify(live.filter((id) => !gone.has(id)).sort())]);
     }
     if (del.length) this.#cursors.setMany(del);
+  }
+
+  // One-time-per-start repair of jobs stuck 'running' in the persisted state (e.g. failed Agent launches recorded
+  // before failures were detected; their transcripts are read up to EOF so they are never re-parsed). A subagent or
+  // background job that is still open, older than 24 h, and whose session process is not alive is set to 'unknown'
+  // (not 'failed': the true outcome cannot be known) with endedAt null. If the session lives again the normal
+  // recheck path re-evaluates it.
+  #repairStaleJobs(): void {
+    const cutoff = this.#now() - DAY_MS;
+    const writes: [string, string][] = [];
+    for (const [key, raw] of this.#cursors.list(K.session)) {
+      const acc = parseJson(raw) as SessAcc | null;
+      if (!acc || !Array.isArray(acc.openJobs) || !acc.openJobs.length) continue;
+      if (acc.pid !== null && acc.pid !== undefined && this.#isAlive(acc.pid)) continue;
+      const stale: string[] = [];
+      for (const id of acc.openJobs) {
+        const blob = this.#job(id);
+        if (!blob || blob.job.status !== 'running' || blob.job.sessionId !== acc.id) continue;
+        if ((blob.job.startedAt ?? acc.startedAt ?? 0) >= cutoff) continue;
+        blob.job = { ...blob.job, status: 'unknown', endedAt: null };
+        const json = JSON.stringify(blob);
+        writes.push([K.job + id, json]);
+        this.#jobWritten.set(id, json);
+        this.#jobEmitted.set(id, JSON.stringify(blob.job));
+        this.#out.push({ kind: 'job', value: blob.job });
+        stale.push(id);
+      }
+      if (!stale.length) continue;
+      acc.openJobs = acc.openJobs.filter((j) => !stale.includes(j));
+      acc.unknownJobs = [...new Set([...(acc.unknownJobs ?? []), ...stale])];
+      writes.push([key, JSON.stringify(acc)]);
+    }
+    if (writes.length) this.#cursors.setMany(writes);
   }
 
   /** @internal sizes of in-memory maps, for tests. */
@@ -423,6 +457,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (this.#sessions.get(sid)?.st.status === 'ended') { this.#transient.delete(sid); continue; }
       for (const [id, at] of t.toolStarts) if (at < cutoff) { t.toolStarts.delete(id); t.pending.delete(id); }
       for (const id of t.bg.keys()) if (!t.toolStarts.has(id)) t.bg.delete(id);
+      for (const id of t.agents.keys()) if (!t.toolStarts.has(id)) t.agents.delete(id);
     }
   }
 
@@ -522,7 +557,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
 
   #transientOf(id: string): Transient {
     let t = this.#transient.get(id);
-    if (!t) { t = { pending: new Set(), toolStarts: new Map(), bg: new Map() }; this.#transient.set(id, t); }
+    if (!t) { t = { pending: new Set(), toolStarts: new Map(), bg: new Map(), agents: new Map() }; this.#transient.set(id, t); }
     return t;
   }
 
@@ -679,7 +714,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     const acc = this.#acc(sid);
     const t = this.#transientOf(sid);
     if (kind.kind === 'sub' && jobId) this.#attachMeta(jobId, path.join(path.dirname(abs), `agent-${kind.agentId}.meta.json`), sid);
-    const ctx = { sessionId: sid, jobId, sourceRef: abs, toolStarts: t.toolStarts, backgroundCommands: t.bg };
+    const ctx = { sessionId: sid, jobId, sourceRef: abs, toolStarts: t.toolStarts, backgroundCommands: t.bg, subagentJobs: t.agents };
     let lastTs = fallbackTs;
     let newest: number | undefined;
     let parsedAny = false;
@@ -835,10 +870,14 @@ export class ClaudeCodeAdapter implements CollectorQueries {
 
   #upsertJob(inc: Job): void {
     const ex = this.#job(inc.id);
-    const job: Job = ex
+    let job: Job = ex
       ? { ...ex.job, description: ex.job.description ?? inc.description, startedAt: ex.job.startedAt ?? inc.startedAt,
         outputRef: ex.job.outputRef ?? inc.outputRef }
       : { ...inc };
+    // A terminal status from the transcript (failed launch) wins over a running/unknown one; it never undoes a success.
+    if (ex && inc.status === 'failed' && ex.job.status !== 'succeeded') {
+      job = { ...job, status: 'failed', exitCode: inc.exitCode, endedAt: inc.endedAt };
+    }
     const blob: JobBlob = ex ? { ...ex, job } : { job };
     const meta = this.#pendingMeta.get(inc.id);
     if (meta && !blob.metaPath) { blob.metaPath = meta; this.#pendingMeta.delete(inc.id); }
@@ -918,7 +957,8 @@ export class ClaudeCodeAdapter implements CollectorQueries {
         } catch { /* meta gone */ }
       }
       const doneAt = aux.finished ? aux.metaMtime : blob.syncDoneAt;
-      if (doneAt !== undefined) next = { ...next, status: 'succeeded', endedAt: Math.round(doneAt) };
+      if (job.status === 'failed') { /* a failed launch is final */ }
+      else if (doneAt !== undefined) next = { ...next, status: 'succeeded', endedAt: Math.round(doneAt) };
       else if (!terminal) next = { ...next, status: alive ? 'running' : 'unknown', endedAt: null };
     }
     blob.job = next;
