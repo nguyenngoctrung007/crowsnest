@@ -3,7 +3,7 @@ import type { Collector } from '../core/ports.ts';
 import { findConflicts } from '../core/conflicts.ts';
 import type { Price } from './pricing.ts';
 import type { Store } from './store/store.ts';
-import { burnRate, dayBreakdown, groupBy, totals } from './usage.ts';
+import { burnRate, dayBreakdown, groupBy, repoResolver, totals } from './usage.ts';
 import { jobViews, toEventView } from './views.ts';
 
 // JSON API handlers (GET only). The router in http.ts handles security, methods, SSE and hooks.
@@ -21,7 +21,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const EVENT_TYPES: ReadonlySet<string> = new Set<TimelineEventType>(['user_message', 'assistant_message', 'tool_call',
   'tool_result', 'job_started', 'job_ended', 'status_changed']);
-const GROUPS = ['day', 'workspace', 'model', 'session'] as const;
+const GROUPS = ['day', 'workspace', 'repo', 'model', 'session'] as const;
 type Group = (typeof GROUPS)[number];
 
 const ok = (body: unknown): ApiResult => ({ status: 200, body });
@@ -137,10 +137,11 @@ function usage(c: ApiContext, q: URLSearchParams): ApiResult {
   const g = single(q, 'groupBy') ?? 'day';
   if (!(GROUPS as readonly string[]).includes(g)) badRequest();
   const split = single(q, 'split');
-  if (split !== undefined && (g !== 'day' || (split !== 'workspace' && split !== 'model'))) badRequest();
+  if (split !== undefined && (g !== 'day' || (split !== 'workspace' && split !== 'repo' && split !== 'model'))) badRequest();
   const rows = c.store.usageRows({ from, to });
-  if (split !== undefined) return ok({ days: dayBreakdown(rows, split as 'workspace' | 'model', c.pricing, c.tz, { from, to }) });
-  return ok({ from, to, groupBy: g, groups: groupBy(rows, g as Group, c.pricing, c.tz), totals: totals(rows, c.pricing) });
+  const repoOf = repoResolver(c.store.listWorkspaces());
+  if (split !== undefined) return ok({ days: dayBreakdown(rows, split as 'workspace' | 'repo' | 'model', c.pricing, c.tz, { from, to }, repoOf) });
+  return ok({ from, to, groupBy: g, groups: groupBy(rows, g as Group, c.pricing, c.tz, repoOf), totals: totals(rows, c.pricing) });
 }
 
 // Resolves decoded path segments after `/api/` to a handler, or null when no such route exists.

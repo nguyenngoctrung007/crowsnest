@@ -1,4 +1,5 @@
-import type { Usage } from '../core/model.ts';
+import type { Usage, Workspace } from '../core/model.ts';
+import { workspaceIdFor } from '../core/conflicts.ts';
 import { priceFor, type Price } from './pricing.ts';
 
 export interface UsageTotals {
@@ -46,17 +47,34 @@ function dayKeyer(tz?: string): (ts: number) => string {
   return (ts) => fmt.format(new Date(ts));
 }
 
+// Maps a workspace id to its repo key: normalized repoRoot when known, else the workspace path, else the id itself,
+// so a session started in a subfolder lands in the same bucket as one started at the repo root.
+export type RepoOf = (workspaceId: string | null) => string;
+
+export function repoResolver(workspaces: Workspace[]): RepoOf {
+  const byId = new Map(workspaces.map((w) => [w.id, w]));
+  return (id) => {
+    if (id === null) return '(none)';
+    const w = byId.get(id);
+    if (!w) return id;
+    const p = w.repoRoot || w.path;
+    return p ? workspaceIdFor(p) : id;
+  };
+}
+
 export function groupBy(
   rows: Row[],
-  key: 'day' | 'workspace' | 'model' | 'session',
+  key: 'day' | 'workspace' | 'repo' | 'model' | 'session',
   table: Record<string, Price>,
   tz?: string,
+  repoOf: RepoOf = (id) => id ?? '(none)',
 ): { key: string; totals: UsageTotals }[] {
   const dayOf = key === 'day' ? dayKeyer(tz) : null;
   const keyOf = (r: Row): string => {
     switch (key) {
       case 'day': return dayOf!(r.timestamp);
       case 'workspace': return r.workspaceId ?? '(none)';
+      case 'repo': return repoOf(r.workspaceId);
       case 'model': return r.model ?? '(unknown)';
       case 'session': return r.sessionId;
     }
@@ -92,8 +110,8 @@ const MAX_DAYS = 400;
 // With `range`, every day in [from, to) is present (empty days have zero totals and no series), at most the
 // newest MAX_DAYS, so a chart axis stays continuous.
 export function dayBreakdown(
-  rows: Row[], split: 'workspace' | 'model', table: Record<string, Price>, tz?: string,
-  range?: { from: number; to: number },
+  rows: Row[], split: 'workspace' | 'repo' | 'model', table: Record<string, Price>, tz?: string,
+  range?: { from: number; to: number }, repoOf?: RepoOf,
 ): DayBreakdown[] {
   const dayOf = dayKeyer(tz);
   const buckets = new Map<string, Row[]>();
@@ -113,5 +131,5 @@ export function dayBreakdown(
   }
   return [...buckets]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([day, rs]) => ({ day, totals: totals(rs, table), series: groupBy(rs, split, table, tz) }));
+    .map(([day, rs]) => ({ day, totals: totals(rs, table), series: groupBy(rs, split, table, tz, repoOf) }));
 }

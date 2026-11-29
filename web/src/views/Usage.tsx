@@ -4,7 +4,7 @@ import {
 } from '../api.ts';
 import { BarChart, type Bar } from '../components/BarChart.tsx';
 import { ModelTag } from '../components/Meta.tsx';
-import { sessionTitle } from '../components/SessionRow.tsx';
+import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
 import { formatCost, formatTokens, modelLabel, uniqueLabels } from '../format.ts';
 import { sessionHref } from '../hooks.ts';
 import { store, useConnection, useLive } from '../live.ts';
@@ -12,15 +12,23 @@ import { store, useConnection, useLive } from '../live.ts';
 const DAYS = 14;
 const DAY_MS = 86_400_000;
 const MAX_SERIES = 6; // the rest is folded into "Khác"
-type Split = 'workspace' | 'model';
+type Split = 'repo' | 'model';
 
 const UNKNOWN_KEYS = new Set(['(none)', '(unknown)']);
 
-// Display labels for series keys. Workspace keys are workspace ids; the original-case path comes from the store.
+// Display labels for series keys. Repo keys are normalized repo-root paths (workspaceIdFor); the original-case path
+// comes from the store: the workspace with that id, else any workspace whose repoRoot normalizes to the key.
+const normKey = (p: string): string => p.replace(/[/\\]+/g, '\\').toLowerCase();
+function pathForKey(k: string): string {
+  const direct = store.workspaces.get(k)?.path;
+  if (direct) return direct;
+  for (const w of store.workspaces.values()) if (w.repoRoot && normKey(w.repoRoot) === normKey(k)) return w.repoRoot;
+  return k;
+}
 function labelsFor(split: Split, keys: string[]): string[] {
   if (split === 'model') return keys.map((k) => (UNKNOWN_KEYS.has(k) ? '(không rõ)' : modelLabel(k) || k));
   const known = keys.filter((k) => !UNKNOWN_KEYS.has(k));
-  const unique = uniqueLabels(known.map((k) => store.workspaces.get(k)?.path ?? k));
+  const unique = uniqueLabels(known.map(pathForKey));
   return keys.map((k) => (UNKNOWN_KEYS.has(k) ? '(không rõ)' : unique[known.indexOf(k)]!));
 }
 
@@ -35,7 +43,7 @@ function TopSessions({ rows }: { rows: UsageResp['groups'] }) {
           const s = live.sessions.get(r.key);
           return (
             <tr key={r.key}>
-              <td><a href={sessionHref(r.key)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a></td>
+              <td><a href={sessionHref(r.key)} title={r.key.slice(0, 8)}>{s ? sessionTitle(s) : r.key.slice(0, 8)}</a>{s && <>{' '}<SessionStamp session={s} /></>}</td>
               <td>{s?.model ? <ModelTag model={s.model} /> : '—'}</td>
               <td class="num">{formatTokens(r.totals.headline)}</td>
               <td class="num">{formatTokens(r.totals.cacheRead)}</td>
@@ -51,7 +59,7 @@ function TopSessions({ rows }: { rows: UsageResp['groups'] }) {
 export function Usage() {
   useLive(); // re-render when workspace/session names arrive
   const { resyncs } = useConnection();
-  const [split, setSplit] = useState<Split>('workspace');
+  const [split, setSplit] = useState<Split>('repo');
   const [days, setDays] = useState<UsageDay[] | null>(null);
   const [top, setTop] = useState<UsageResp | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,7 +121,7 @@ export function Usage() {
       {error && <p class="error" role="alert">Không tải được dữ liệu: {error}</p>}
       {namesError && <p class="muted" role="status">Không tải được tên session và workspace: {namesError}</p>}
       <div class="filters" role="group" aria-label="Chia theo">
-        <button type="button" class="chip-btn" aria-pressed={split === 'workspace'} onClick={() => setSplit('workspace')}>Theo repo</button>
+        <button type="button" class="chip-btn" aria-pressed={split === 'repo'} onClick={() => setSplit('repo')}>Theo repo</button>
         <button type="button" class="chip-btn" aria-pressed={split === 'model'} onClick={() => setSplit('model')}>Theo model</button>
       </div>
       <section>

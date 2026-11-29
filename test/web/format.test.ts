@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseName, uniqueLabels, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
+import { baseName, formatStamp, uniqueLabels, formatCost, formatDuration, formatTokens, modelLabel, relativeAgo, relativeTime } from '../../web/src/format.ts';
 
 test('formatTokens', () => {
   const table: [number, string][] = [
@@ -59,4 +59,16 @@ test('uniqueLabels appends the parent dir only to duplicate base names', () => {
   assert.deepEqual(uniqueLabels(['C:\\a\\app', 'C:\\b\\app', 'C:\\a\\web']), ['app (a)', 'app (b)', 'web']);
   assert.deepEqual(uniqueLabels(['/x/app', '/x/app']), ['app (x)', 'app (x)']);
   assert.deepEqual(uniqueLabels([]), []);
+});
+
+test('uniqueLabels keeps adding path segments until labels are unique', () => {
+  assert.deepEqual(uniqueLabels(['C:\\w\\a\\x\\app', 'C:\\w\\b\\x\\app']), ['app (a/x)', 'app (b/x)']);
+  const l = uniqueLabels(['C:\\p\\one\\x\\app', 'C:\\p\\two\\x\\app', 'C:\\p\\two\\y\\app', 'C:\\q\\web']);
+  assert.equal(new Set(l).size, l.length);
+  assert.equal(l[3], 'web');
+});
+
+test('formatStamp gives local dd/MM HH:mm', () => {
+  assert.equal(formatStamp(new Date(2026, 10, 28, 14, 5).getTime()), '28/11 14:05');
+  assert.equal(formatStamp(new Date(2026, 0, 3, 9, 7).getTime()), '03/01 09:07');
 });

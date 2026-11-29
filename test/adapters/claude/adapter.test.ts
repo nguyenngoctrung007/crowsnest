@@ -614,3 +614,99 @@ test('jobs set to unknown because their session died are re-evaluated when the s
     await waitFor(() => s.job('running')!.status === 'running', 2000);
   }, 50));
 });
+
+const C = 'cccccccc-3333-4333-8333-cccccccccccc';
+const asstAgent = (ts: string) => JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: C, cwd: 'C:\\demo\\app',
+  message: { role: 'assistant', id: 'mc1', content: [{ type: 'tool_use', id: 'toolu_refused', name: 'Agent', input: { description: 'Try it' } }] } });
+const userErr = (ts: string) => JSON.stringify({ type: 'user', timestamp: ts, sessionId: C,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_refused', is_error: true, content: 'refused' }] } });
+
+test('an errored Agent launch ends as a failed job and a later re-read does not revive it', async () => {
+  await withEnv(async (e) => {
+    const dir = path.join(e.paths.projectsDir, 'C--demo-app');
+    await fs.mkdir(dir, { recursive: true });
+    const f = path.join(dir, `${C}.jsonl`);
+    const t1 = '2026-11-28T04:00:00.000Z', t2 = '2026-11-28T04:00:02.000Z';
+    await fs.writeFile(f, asstAgent(t1) + '\n' + userErr(t2) + '\n');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.exitCode, j.endedAt, j.kind], ['failed', null, Date.parse(t2), 'subagent']);
+      assert.equal(s.of('job').filter((x) => x.id === 'toolu_refused').at(-1)!.status, 'failed');
+    });
+  });
+});
+
+test('startup repair sets stale open jobs of a dead session to unknown, leaves fresh ones and live sessions alone', async () => {
+  await withEnv(async (e) => {
+    const old = NOW - 25 * 3600_000, fresh = NOW - 3600_000;
+    const acc = (id: string, pid: number | null, jobs: string[]) => JSON.stringify({ id, name: null, pid, lastPid: pid, startedAt: old,
+      lastActivityAt: old, endedAt: null, model: null, reg: null, tx: { entrypoint: null, version: null, cwd: null },
+      hookCwd: null, st: { status: 'idle' }, openJobs: jobs });
+    const job = (id: string, sid: string, startedAt: number) => JSON.stringify({ job: { id, sessionId: sid, kind: 'subagent',
+      description: 'd', status: 'running', exitCode: null, startedAt, endedAt: null, outputRef: null } });
+    e.cursors.set('claude:session:dead', acc('dead', 999, ['old1', 'new1']));
+    e.cursors.set('claude:job:old1', job('old1', 'dead', old));
+    e.cursors.set('claude:job:new1', job('new1', 'dead', fresh));
+    assert.ok(e.alive.has(111) && !e.alive.has(999), 'pid 111 is alive, pid 999 is dead');
+    e.cursors.set('claude:session:alive', acc('alive', 111, ['old2']));
+    e.cursors.set('claude:job:old2', job('old2', 'alive', old));
+    await running(e, async (_a, s) => {
+      assert.deepEqual([s.job('old1')!.status, s.job('old1')!.endedAt], ['unknown', null]);
+      assert.equal(s.job('new1'), undefined, 'fresh job untouched');
+      assert.equal(s.job('old2'), undefined, 'live session untouched');
+      const persisted = JSON.parse(e.cursors.get('claude:session:dead')!) as { openJobs: string[]; unknownJobs: string[] };
+      assert.deepEqual([persisted.openJobs, persisted.unknownJobs], [['new1'], ['old1']]);
+      assert.equal((JSON.parse(e.cursors.get('claude:job:old1')!) as { job: Job }).job.status, 'unknown');
+    });
+    // second start: already repaired, so no record for the repaired job is emitted again
+    const a2 = adapter(e); const s2 = new Sink();
+    await a2.start(s2);
+    try { assert.equal(s2.of('job').filter((j) => j.id === 'old1').length, 0); }
+    finally { await a2.stop(); }
+  });
+});
+
+const cFile = (e: Env) => path.join(e.paths.projectsDir, 'C--demo-app', `${C}.jsonl`);
+const T1 = '2026-11-28T04:00:00.000Z', T2 = '2026-11-28T04:00:02.000Z';
+
+test('a failed result arriving live turns an open job failed (incoming terminal status wins over running/unknown)', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAgent(T1) + '\n');
+    e.alive.add(222);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
+      cwd: 'C:/demo/app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    await running(e, async (_a, s) => {
+      assert.equal(s.job('toolu_refused')!.status, 'running', 'launched, session alive');
+      await fs.appendFile(cFile(e), userErr(T2) + '\n');
+      await waitFor(() => s.job('toolu_refused')!.status === 'failed', 2000);
+      assert.equal(s.job('toolu_refused')!.endedAt, Date.parse(T2));
+    }, 50);
+  });
+});
+
+test('a failed job is not revived by a live session, a re-emitted running record, or a sync completion', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAgent(T1) + '\n' + userErr(T2) + '\n');
+    e.alive.add(222);
+    await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
+      cwd: 'C:/demo/app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+    await running(e, async (_a, s) => {
+      assert.equal(s.session(C)!.status, 'working', 'session is alive: job refresh runs against a live session');
+      assert.equal(s.job('toolu_refused')!.status, 'failed');
+      const before = s.of('job').filter((j) => j.id === 'toolu_refused').length;
+      assert.ok(before > 0);
+      // re-emitted running record (the tool_use line again) plus a "completed" result that sets syncDoneAt
+      const done = JSON.stringify({ type: 'user', timestamp: '2026-11-28T04:00:05.000Z', sessionId: C,
+        toolUseResult: { agentId: 'abc123', status: 'completed' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_refused', content: 'late' }] } });
+      await fs.appendFile(cFile(e), asstAgent('2026-11-28T04:00:04.000Z') + '\n' + done + '\n');
+      await waitFor(() => s.of('event').filter((x) => x.sessionId === C && x.type === 'tool_result').length >= 2, 2000);
+      await new Promise((r) => setTimeout(r, 300));
+      const all = s.of('job').filter((j) => j.id === 'toolu_refused');
+      assert.ok(all.length >= before);
+      assert.ok(all.every((j) => j.status === 'failed'), 'never running/unknown/succeeded after failing');
+    }, 50);
+  });
+});
