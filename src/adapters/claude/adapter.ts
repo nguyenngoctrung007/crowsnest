@@ -43,7 +43,8 @@ const META_MAX = 64 * 1024;
 const TASK_TAIL = 4096;
 const HEAD_BYTES = 4096;
 const MAX_ID = 200;
-const K = { tail: 'claude:tail:', session: 'claude:session:', job: 'claude:job:', agent: 'claude:agent:', live: 'claude:live' };
+const K = { tail: 'claude:tail:', session: 'claude:session:', job: 'claude:job:', agent: 'claude:agent:', live: 'claude:live', rescan: 'claude:rescan:v1:' };
+const RESCAN_AFTER_MS = 60 * 60 * 1000;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -175,6 +176,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       const live = parseJson(this.#cursors.get(K.live));
       if (Array.isArray(live)) for (const id of live) if (typeof id === 'string') this.#live.add(id);
       this.#liveWritten = JSON.stringify([...this.#live].sort());
+      this.#scheduleRescans();
       this.#repairStaleJobs();
     });
     await this.#enqueue(() => this.#backfill());
@@ -725,6 +727,7 @@ export class ClaudeCodeAdapter implements CollectorQueries {
       if (kind.kind === 'main' && line.text.includes('"agentId"')) this.#learnAgent(line.text, sid);
       if (!p) continue;
       parsedAny = true;
+      for (const e of p.toolErrors) this.#failJob(e.id, e.ts, sid);
       const patch = p.sessionPatch;
       const ts = patch.lastActivityAt ?? undefined;
       const recTs = ts ?? lastTs;
@@ -883,6 +886,42 @@ export class ClaudeCodeAdapter implements CollectorQueries {
     if (meta && !blob.metaPath) { blob.metaPath = meta; this.#pendingMeta.delete(inc.id); }
     this.#jobs.set(inc.id, blob);
     this.#jobRefresh.add(inc.id);
+  }
+
+  // A tool_result error for an id that is a known, non-terminal job of this session fails it (restart-safe: the
+  // job may come from persisted state). Any other id is an ordinary tool error and changes nothing.
+  #failJob(id: string, ts: number | null, sid: string): void {
+    const ex = this.#job(id);
+    if (!ex || ex.job.sessionId !== sid) return;
+    if (ex.job.status === 'succeeded' || ex.job.status === 'failed') return;
+    this.#upsertJob({ ...ex.job, status: 'failed', exitCode: null, endedAt: ts });
+  }
+
+  // One-time (per file and marker version) re-read of main transcripts whose session has a job that has been open
+  // for over an hour: earlier versions consumed the lines carrying its failure/completion without recording it.
+  // Upserts and usage merging are idempotent, so the re-read is harmless.
+  #scheduleRescans(): void {
+    const cutoff = this.#now() - RESCAN_AFTER_MS;
+    const stale = new Set<string>();
+    for (const [, raw] of this.#cursors.list(K.session)) {
+      const acc = parseJson(raw) as SessAcc | null;
+      if (!acc || !Array.isArray(acc.openJobs)) continue;
+      for (const id of acc.openJobs) {
+        const blob = this.#job(id);
+        if (blob && blob.job.status === 'running' && blob.job.sessionId === acc.id
+          && (blob.job.startedAt ?? acc.startedAt ?? 0) < cutoff) { stale.add(acc.id); break; }
+      }
+    }
+    if (!stale.size) return;
+    const writes: [string, string][] = [];
+    for (const [key, raw] of this.#cursors.list(K.tail)) {
+      const cur = parseJson(raw) as FileCursor | null;
+      const file = key.slice(K.tail.length);
+      if (!cur?.sid || !stale.has(cur.sid) || this.#classify(file)?.kind !== 'main') continue;
+      if (this.#cursors.get(K.rescan + file) !== null) continue;
+      writes.push([K.rescan + file, String(cur.size ?? 0)], [key, JSON.stringify({ offset: 0, size: 0 })]);
+    }
+    if (writes.length) this.#cursors.setMany(writes);
   }
 
   #noteTask(tf: TaskFile): void {

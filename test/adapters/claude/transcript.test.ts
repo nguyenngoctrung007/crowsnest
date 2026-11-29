@@ -220,3 +220,12 @@ test('a successful or unrelated tool_result does not fail the subagent job', () 
   assert.equal(jobs(parseTranscriptLine(toolResult('toolu_x', '2026-01-01T10:00:03.000Z', false), 1, ctx)).length, 0);
   assert.equal(jobs(parseTranscriptLine(toolResult('toolu_other', '2026-01-01T10:00:04.000Z', true), 2, ctx)).length, 0);
 });
+
+test('every is_error tool_result is reported in toolErrors, with no in-memory pairing state', () => {
+  const line = JSON.stringify({ type: 'user', timestamp: '2026-11-28T04:00:02.000Z', sessionId: 's',
+    message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'toolu_x', is_error: true, content: 'boom' },
+      { type: 'tool_result', tool_use_id: 'toolu_ok', content: 'fine' }] } });
+  const p = parseTranscriptLine(line, 0, { sessionId: 's', jobId: null, sourceRef: 'f' })!;
+  assert.deepEqual(p.toolErrors, [{ id: 'toolu_x', ts: Date.parse('2026-11-28T04:00:02.000Z') }]);
+});

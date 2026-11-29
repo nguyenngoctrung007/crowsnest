@@ -22,6 +22,9 @@ export interface ParsedLine {
   records: CollectorRecord[];
   sessionPatch: Partial<Pick<Session, 'cwd' | 'model' | 'entrypoint' | 'agentVersion' | 'lastActivityAt' | 'startedAt'>>;
   pendingToolUseIds: { add: string[]; remove: string[] };
+  // Every tool_result with is_error:true (tool_use id + line timestamp), independent of any in-memory pairing state,
+  // so a consumer can fail a job whose tool_use was parsed by an earlier process. Unknown ids are ordinary tool errors.
+  toolErrors: { id: string; ts: number | null }[];
 }
 
 const MAX_INPUT_JSON = 64 * 1024;
@@ -69,7 +72,7 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
   const ts = Number.isNaN(parsedTs) ? null : parsedTs;
   const now = ts ?? 0;
 
-  const out: ParsedLine = { records: [], sessionPatch: {}, pendingToolUseIds: { add: [], remove: [] } };
+  const out: ParsedLine = { records: [], sessionPatch: {}, pendingToolUseIds: { add: [], remove: [] }, toolErrors: [] };
   const patch = out.sessionPatch;
   const cwd = str(raw.cwd); if (cwd) patch.cwd = cwd;
   const version = str(raw.version); if (version) patch.agentVersion = version;
@@ -143,6 +146,7 @@ function parse(line: string, lineOffset: number, ctx: ParseContext): ParsedLine 
         let durationMs: number | null = null;
         if (id) {
           out.pendingToolUseIds.remove.push(id);
+          if (b.is_error === true) out.toolErrors.push({ id, ts });
           const start = ctx.toolStarts?.get(id);
           if (start !== undefined && ts !== null) durationMs = Math.max(0, ts - start);
           const sub = ctx.subagentJobs?.get(id);

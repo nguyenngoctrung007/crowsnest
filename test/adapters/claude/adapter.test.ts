@@ -710,3 +710,91 @@ test('a failed job is not revived by a live session, a re-emitted running record
     }, 50);
   });
 });
+
+// ---- restart-safe failure detection and one-time rescan of stale open jobs
+const asstAt = (ts: string, id = 'toolu_refused', name = 'Agent') => JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: C,
+  cwd: 'C:\demo\app', message: { role: 'assistant', id: 'm-' + id, content: [{ type: 'tool_use', id, name, input: { description: 'Try it' } }] } });
+const errAt = (ts: string, id = 'toolu_refused') => JSON.stringify({ type: 'user', timestamp: ts, sessionId: C,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'refused' }] } });
+const OLD1 = '2026-11-28T02:00:00.000Z', OLD2 = '2026-11-28T02:00:02.000Z';
+const REC1 = '2026-11-28T04:50:00.000Z', REC2 = '2026-11-28T04:50:02.000Z';
+
+async function liveSession(e: Env): Promise<void> {
+  e.alive.add(222);
+  await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
+    cwd: 'C:/demo/app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+}
+// Simulates state written by an older version: job running and open again, cursor at EOF.
+function reopen(e: Env, id: string): void {
+  const jk = `claude:job:${id}`;
+  const b = JSON.parse(e.cursors.get(jk)!) as { job: Job };
+  b.job = { ...b.job, status: 'running', endedAt: null };
+  e.cursors.set(jk, JSON.stringify(b));
+  const sk = `claude:session:${C}`;
+  const acc = JSON.parse(e.cursors.get(sk)!) as { openJobs: string[] };
+  acc.openJobs = [id];
+  e.cursors.set(sk, JSON.stringify(acc));
+}
+const jobsOf = (s: Sink, id: string) => s.of('job').filter((j) => j.id === id);
+
+test('an error result fails a job created by a previous adapter instance (restart between tool_use and tool_result)', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(REC1) + '\n');
+    await liveSession(e);
+    await running(e, async (_a, s) => { assert.equal(s.job('toolu_refused')!.status, 'running'); });
+    await fs.appendFile(cFile(e), errAt(REC2) + '\n');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.endedAt], ['failed', Date.parse(REC2)]);
+    });
+    assert.equal((JSON.parse(e.cursors.get('claude:job:toolu_refused')!) as { job: Job }).job.status, 'failed');
+  });
+});
+
+test('a stale open job of a live session whose error is behind the cursor is failed by a one-time rescan', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(OLD1) + '\n' + errAt(OLD2) + '\n');
+    await liveSession(e);
+    await running(e, async () => {});
+    reopen(e, 'toolu_refused');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.endedAt], ['failed', Date.parse(OLD2)]);
+    });
+    assert.ok(e.cursors.get(`claude:rescan:v1:${cFile(e)}`) !== null, 'marker recorded');
+    reopen(e, 'toolu_refused');
+    await running(e, async (_a, s) => {
+      assert.equal(jobsOf(s, 'toolu_refused').length, 0, 'second start does not rescan');
+      assert.equal((JSON.parse(e.cursors.get('claude:job:toolu_refused')!) as { job: Job }).job.status, 'running');
+    });
+  });
+});
+
+test('ordinary tool errors for non-job ids change nothing', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(OLD1, 'toolu_bash', 'Bash') + '\n' + errAt(OLD2, 'toolu_bash') + '\n' + errAt(OLD2, 'toolu_unknown') + '\n');
+    await running(e, async (_a, s) => {
+      assert.equal(s.of('job').filter((j) => j.sessionId === C).length, 0);
+      assert.equal(s.of('event').filter((x) => x.sessionId === C && x.type === 'tool_result').length, 2);
+    });
+  });
+});
+
+test('recent open jobs (under 1 h) do not trigger a rescan', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(REC1) + '\n' + errAt(REC2) + '\n');
+    await liveSession(e);
+    await running(e, async () => {});
+    reopen(e, 'toolu_refused');
+    const tail = e.cursors.get(`claude:tail:${cFile(e)}`);
+    await running(e, async (_a, s) => {
+      assert.equal(jobsOf(s, 'toolu_refused').length, 0);
+    });
+    assert.equal(e.cursors.get(`claude:rescan:v1:${cFile(e)}`), null);
+    assert.equal(e.cursors.get(`claude:tail:${cFile(e)}`), tail);
+  });
+});
