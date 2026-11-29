@@ -583,14 +583,14 @@ test('a resumed session without a summary is rebuilt from a full re-read of its 
     e.cursors.delete('claude:session:sess-0001');
     e.alive.add(555);
     await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
-      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+      cwd: 'C:\\demo\\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
     const s = new Sink();
     const a = adapter(e);
     await a.start(s);
     await a.stop();
     const got = s.session('sess-0001')!;
     assert.equal(got.startedAt, Date.parse('2026-01-01T10:00:01.000Z'));
-    assert.equal(got.cwd, 'C:\demo\app');
+    assert.equal(got.cwd, 'C:\\demo\\app');
   });
 });
 
@@ -610,7 +610,7 @@ test('jobs set to unknown because their session died are re-evaluated when the s
     assert.equal(s.job('running')!.sessionId, 'sess-0001');
     e.alive.add(555);
     await fs.writeFile(path.join(e.paths.sessionsDir, '555.json'), JSON.stringify({ pid: 555, sessionId: 'sess-0001',
-      cwd: 'C:\demo\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+      cwd: 'C:\\demo\\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
     await waitFor(() => s.job('running')!.status === 'running', 2000);
   }, 50));
 });
@@ -675,7 +675,7 @@ test('a failed result arriving live turns an open job failed (incoming terminal 
     await fs.writeFile(cFile(e), asstAgent(T1) + '\n');
     e.alive.add(222);
     await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
-      cwd: 'C:/demo/app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+      cwd: 'C:\\demo\\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
     await running(e, async (_a, s) => {
       assert.equal(s.job('toolu_refused')!.status, 'running', 'launched, session alive');
       await fs.appendFile(cFile(e), userErr(T2) + '\n');
@@ -691,7 +691,7 @@ test('a failed job is not revived by a live session, a re-emitted running record
     await fs.writeFile(cFile(e), asstAgent(T1) + '\n' + userErr(T2) + '\n');
     e.alive.add(222);
     await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
-      cwd: 'C:/demo/app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+      cwd: 'C:\\demo\\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
     await running(e, async (_a, s) => {
       assert.equal(s.session(C)!.status, 'working', 'session is alive: job refresh runs against a live session');
       assert.equal(s.job('toolu_refused')!.status, 'failed');
@@ -708,5 +708,139 @@ test('a failed job is not revived by a live session, a re-emitted running record
       assert.ok(all.length >= before);
       assert.ok(all.every((j) => j.status === 'failed'), 'never running/unknown/succeeded after failing');
     }, 50);
+  });
+});
+
+// ---- restart-safe failure detection and one-time rescan of stale open jobs
+const asstAt = (ts: string, id = 'toolu_refused', name = 'Agent') => JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: C,
+  cwd: 'C:\\demo\\app', message: { role: 'assistant', id: 'm-' + id, content: [{ type: 'tool_use', id, name, input: { description: 'Try it' } }] } });
+const errAt = (ts: string, id = 'toolu_refused') => JSON.stringify({ type: 'user', timestamp: ts, sessionId: C,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'refused' }] } });
+const OLD1 = '2026-11-28T02:00:00.000Z', OLD2 = '2026-11-28T02:00:02.000Z';
+const REC1 = '2026-11-28T04:50:00.000Z', REC2 = '2026-11-28T04:50:02.000Z';
+
+async function liveSession(e: Env): Promise<void> {
+  e.alive.add(222);
+  await fs.writeFile(path.join(e.paths.sessionsDir, '222.json'), JSON.stringify({ pid: 222, sessionId: C,
+    cwd: 'C:\\demo\\app', kind: 'interactive', entrypoint: 'cli', status: 'busy', startedAt: NOW }));
+}
+// Simulates state written by an older version: job running and open again, cursor at EOF.
+function reopen(e: Env, id: string): void {
+  const jk = `claude:job:${id}`;
+  const b = JSON.parse(e.cursors.get(jk)!) as { job: Job };
+  b.job = { ...b.job, status: 'running', endedAt: null };
+  e.cursors.set(jk, JSON.stringify(b));
+  const sk = `claude:session:${C}`;
+  const acc = JSON.parse(e.cursors.get(sk)!) as { openJobs: string[] };
+  acc.openJobs = [id];
+  e.cursors.set(sk, JSON.stringify(acc));
+}
+const jobsOf = (s: Sink, id: string) => s.of('job').filter((j) => j.id === id);
+
+test('an error result fails a job created by a previous adapter instance (restart between tool_use and tool_result)', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(REC1) + '\n');
+    await liveSession(e);
+    await running(e, async (_a, s) => { assert.equal(s.job('toolu_refused')!.status, 'running'); });
+    await fs.appendFile(cFile(e), errAt(REC2) + '\n');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.endedAt], ['failed', Date.parse(REC2)]);
+    });
+    assert.equal((JSON.parse(e.cursors.get('claude:job:toolu_refused')!) as { job: Job }).job.status, 'failed');
+  });
+});
+
+test('a stale open job of a live session whose error is behind the cursor is failed by a one-time rescan', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(OLD1) + '\n' + errAt(OLD2) + '\n');
+    await liveSession(e);
+    await running(e, async () => {});
+    assert.ok(e.cursors.get(`claude:rescan:v1:${cFile(e)}`) !== null, 'a full first read records the marker');
+    e.cursors.delete(`claude:rescan:v1:${cFile(e)}`); // state written by an older version has no marker
+    reopen(e, 'toolu_refused');
+    await running(e, async (_a, s) => {
+      const j = s.job('toolu_refused')!;
+      assert.deepEqual([j.status, j.endedAt], ['failed', Date.parse(OLD2)]);
+    });
+    assert.ok(e.cursors.get(`claude:rescan:v1:${cFile(e)}`) !== null, 'marker recorded');
+    reopen(e, 'toolu_refused');
+    await running(e, async (_a, s) => {
+      assert.equal(jobsOf(s, 'toolu_refused').length, 0, 'second start does not rescan');
+      assert.equal((JSON.parse(e.cursors.get('claude:job:toolu_refused')!) as { job: Job }).job.status, 'running');
+    });
+  });
+});
+
+test('ordinary tool errors for non-job ids change nothing', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(OLD1, 'toolu_bash', 'Bash') + '\n' + errAt(OLD2, 'toolu_bash') + '\n' + errAt(OLD2, 'toolu_unknown') + '\n');
+    await running(e, async (_a, s) => {
+      assert.equal(s.of('job').filter((j) => j.sessionId === C).length, 0);
+      assert.equal(s.of('event').filter((x) => x.sessionId === C && x.type === 'tool_result').length, 2);
+    });
+  });
+});
+
+test('recent open jobs (under 1 h) do not trigger a rescan', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(REC1) + '\n' + errAt(REC2) + '\n');
+    await liveSession(e);
+    await running(e, async () => {});
+    e.cursors.delete(`claude:rescan:v1:${cFile(e)}`);
+    reopen(e, 'toolu_refused');
+    const tail = e.cursors.get(`claude:tail:${cFile(e)}`);
+    await running(e, async (_a, s) => {
+      assert.equal(jobsOf(s, 'toolu_refused').length, 0);
+    });
+    assert.equal(e.cursors.get(`claude:rescan:v1:${cFile(e)}`), null);
+    assert.equal(e.cursors.get(`claude:tail:${cFile(e)}`), tail);
+  });
+});
+
+test('a job already demoted to unknown by the 24 h repair is rescanned and failed', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), asstAt(OLD1) + '\n' + errAt(OLD2) + '\n');
+    await running(e, async () => {}); // dead session: job ends failed or open; force the demoted state below
+    const jk = 'claude:job:toolu_refused';
+    const b = JSON.parse(e.cursors.get(jk)!) as { job: Job };
+    b.job = { ...b.job, status: 'unknown', endedAt: null };
+    e.cursors.set(jk, JSON.stringify(b));
+    const sk = `claude:session:${C}`;
+    const acc = JSON.parse(e.cursors.get(sk)!) as { openJobs: string[]; unknownJobs: string[] };
+    acc.openJobs = []; acc.unknownJobs = ['toolu_refused'];
+    e.cursors.set(sk, JSON.stringify(acc));
+    for (const [k] of e.cursors.list('claude:rescan:')) e.cursors.delete(k);
+    await running(e, async (_a, s) => {
+      assert.equal(s.job('toolu_refused')!.status, 'failed');
+      assert.equal(s.job('toolu_refused')!.endedAt, Date.parse(OLD2));
+    });
+  });
+});
+
+test('an error for an id that belongs to a job of another session leaves that job unchanged', async () => {
+  await withEnv(async (e) => {
+    await fs.mkdir(path.dirname(cFile(e)), { recursive: true });
+    await fs.writeFile(cFile(e), errAt(REC2, 'toolu_other') + '\n');
+    e.cursors.set('claude:job:toolu_other', JSON.stringify({ job: { id: 'toolu_other', sessionId: 'someone-else', kind: 'subagent',
+      description: 'd', status: 'running', exitCode: null, startedAt: REC1 ? Date.parse(REC1) : 0, endedAt: null, outputRef: null } }));
+    await running(e, async () => {});
+    assert.equal((JSON.parse(e.cursors.get('claude:job:toolu_other')!) as { job: Job }).job.status, 'running');
+  });
+});
+
+test('startup GC removes rescan markers of vanished files only', async () => {
+  await withEnv(async (e) => {
+    e.cursors.set('claude:rescan:v1:' + path.join(e.root, 'gone.jsonl'), '1');
+    e.cursors.set('claude:rescan:v1:' + e.paths.settingsFile.replace('settings.json', 'sessions'), '1');
+    await fs.mkdir(path.join(e.paths.home, 'sessions'), { recursive: true });
+    await running(e, async () => {});
+    const names = e.cursors.list('claude:rescan:').map(([k]) => path.basename(k));
+    assert.ok(names.includes('sessions') && !names.includes('gone.jsonl'));
   });
 });
