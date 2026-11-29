@@ -595,3 +595,26 @@ test('hook token file: symlink is replaced, existing file tightened', () => {
     if (process.platform !== 'win32') assert.equal(statSync(path.join(dir, 'hook-token')).mode & 0o777, 0o600);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('usage split=repo folds two workspaces of one repo into one series; split=workspace still separates them', async () => {
+  const c = await setup({ tz: 'UTC' });
+  try {
+    const now = Date.now();
+    const sub = workspace({ id: 'c:\\dự án\\my app\\sources\\api', path: 'C:\\Dự án\\my app\\sources\\api' });
+    c.store.apply([
+      { kind: 'workspace', value: workspace() },
+      { kind: 'workspace', value: sub },
+      { kind: 'session', value: session({ id: 'root1' }) },
+      { kind: 'session', value: session({ id: 'sub1', workspaceId: sub.id }) },
+      { kind: 'usage', value: usage({ messageId: 'u-root', sessionId: 'root1', timestamp: now - 1000 }) },
+      { kind: 'usage', value: usage({ messageId: 'u-sub', sessionId: 'sub1', timestamp: now - 900 }) },
+    ]);
+    const q = `from=${now - 86_400_000}&to=${now + 1000}&groupBy=day`;
+    const day = (r: { days: { series: { key: string }[] }[] }) => r.days.find((d) => d.series.length > 0)!;
+    const repo = day(json(await send(c.port, `/api/usage?${q}&split=repo`)));
+    assert.deepEqual(repo.series.map((s) => s.key), [workspace().id]);
+    assert.equal(day(json(await send(c.port, `/api/usage?${q}&split=workspace`))).series.length, 2);
+    const g = json(await send(c.port, `/api/usage?from=${now - 86_400_000}&to=${now + 1000}&groupBy=repo`));
+    assert.deepEqual(g.groups.map((x: { key: string }) => x.key), [workspace().id]);
+  } finally { await c.close(); }
+});

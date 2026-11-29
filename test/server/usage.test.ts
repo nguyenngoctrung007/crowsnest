@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Usage } from '../../src/core/model.ts';
 import { loadPricing, priceFor, type Price } from '../../src/server/pricing.ts';
-import { burnRate, dayBreakdown, groupBy, totals } from '../../src/server/usage.ts';
+import { burnRate, dayBreakdown, groupBy, repoResolver, totals } from '../../src/server/usage.ts';
 
 const PRICE: Price = { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 }; // USD per 1M tokens
 const table: Record<string, Price> = { 'model-a': PRICE };
@@ -224,4 +224,26 @@ test('dayBreakdown fills empty days in [from, to) with zero totals and empty ser
   const long = dayBreakdown([], 'model', table, 'UTC', { from: 0, to: 1000 * 86_400_000 });
   assert.equal(long.length, 400);
   assert.equal(long.at(-1)!.day, '1972-09-26');
+});
+
+test('group by repo folds a subfolder workspace into its repo root; keys fall back to path then id', () => {
+  const ws = (id: string, p: string, repoRoot: string | null) => ({ id, path: p, repoRoot, remoteUrl: null, isWorktree: false,
+    branch: null, dirty: null, ahead: null, behind: null, lastCheckedAt: null });
+  const repoOf = repoResolver([
+    ws('c:\\r', 'C:\\R', 'C:\\R'),
+    ws('c:\\r\\sources\\api', 'C:\\R\\sources\\api', 'C:\\R'),
+    ws('c:\\plain', 'C:\\Plain', null),
+  ]);
+  const rows = [
+    row({ workspaceId: 'c:\\r', inputTokens: 1 }),
+    row({ workspaceId: 'c:\\r\\sources\\api', inputTokens: 2 }),
+    row({ workspaceId: 'c:\\plain', inputTokens: 4 }),
+    row({ workspaceId: 'c:\\unknown', inputTokens: 8 }),
+    row({ workspaceId: null, inputTokens: 16 }),
+  ];
+  const g = groupBy(rows, 'repo', table, undefined, repoOf);
+  assert.deepEqual(g.map((x) => [x.key, x.totals.headline]),
+    [['(none)', 16], ['c:\\unknown', 8], ['c:\\plain', 4], ['c:\\r', 3]]);
+  assert.equal(groupBy(rows, 'workspace', table).length, 5, 'split=workspace unchanged');
+  assert.equal(dayBreakdown(rows, 'repo', table, 'UTC', undefined, repoOf)[0]!.series.length, 4);
 });

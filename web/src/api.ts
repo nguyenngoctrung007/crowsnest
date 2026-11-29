@@ -10,7 +10,7 @@ export interface SessionResp { session: Session; jobs: JobView[]; usage: UsageTo
 export interface Cursor { before: number; beforeId: string }
 export interface EventsResp { events: EventView[]; nextCursor: Cursor | null }
 export interface WorkspacesResp { workspaces: Workspace[]; sessionsByWorkspace: Record<string, Session[]>; conflicts: Conflict[] }
-export type UsageGroupBy = 'day' | 'workspace' | 'model' | 'session';
+export type UsageGroupBy = 'day' | 'workspace' | 'repo' | 'model' | 'session';
 export interface UsageResp { from: number; to: number; groupBy: UsageGroupBy; groups: { key: string; totals: UsageTotals }[]; totals: UsageTotals }
 
 export class ApiError extends Error {
@@ -54,7 +54,7 @@ export function fetchUsage(o: { from: number; to: number; groupBy: UsageGroupBy 
 export interface UsageDay { day: string; totals: UsageTotals; series: { key: string; totals: UsageTotals }[] }
 
 // One request, bucketed by day in the server's time zone and split by workspace or model.
-export function fetchUsageDays(o: { from: number; to: number; split: 'workspace' | 'model' }, signal?: AbortSignal) {
+export function fetchUsageDays(o: { from: number; to: number; split: 'workspace' | 'repo' | 'model' }, signal?: AbortSignal) {
   const q = new URLSearchParams({ from: String(Math.floor(o.from)), to: String(Math.floor(o.to)), groupBy: 'day', split: o.split });
   return getJson<{ days: UsageDay[] }>(`/api/usage?${q}`, signal);
 }

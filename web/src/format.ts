@@ -64,15 +64,29 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)} giờ ${m % 60} phút`;
 }
 
-// Base names of paths; names that occur more than once get the parent directory appended.
+// Base names of paths; names that occur more than once get parent directories appended, one more segment at a
+// time, until the labels are unique (or the paths run out, e.g. the very same path listed twice).
 export function uniqueLabels(paths: string[]): string[] {
-  const base = paths.map((p) => baseName(p) || p);
-  const count = new Map<string, number>();
-  for (const b of base) count.set(b, (count.get(b) ?? 0) + 1);
-  return paths.map((p, i) => {
-    if (count.get(base[i]!)! < 2) return base[i]!;
-    const segs = p.split(/[\\/]+/).filter((s) => s !== '');
-    const parent = segs.length > 1 ? segs[segs.length - 2]! : '';
-    return parent ? `${base[i]} (${parent})` : base[i]!;
-  });
+  const segs = paths.map((p) => p.split(/[\\/]+/).filter((s) => s !== ''));
+  const base = paths.map((p, i) => segs[i]!.at(-1) ?? p);
+  const labels = [...base];
+  const maxDepth = Math.max(0, ...segs.map((x) => x.length - 1));
+  for (let k = 1; k <= maxDepth; k++) {
+    const count = new Map<string, number>();
+    for (const l of labels) count.set(l, (count.get(l) ?? 0) + 1);
+    if ([...count.values()].every((n) => n < 2)) break;
+    labels.forEach((l, i) => {
+      if (count.get(l)! < 2) return;
+      const parents = segs[i]!.slice(Math.max(0, segs[i]!.length - 1 - k), -1);
+      if (parents.length) labels[i] = `${base[i]} (${parents.join('/')})`;
+    });
+  }
+  return labels;
+}
+
+// Short local start stamp used to tell same-named sessions apart: '28/11 14:05'.
+export function formatStamp(ms: number): string {
+  const d = new Date(ms);
+  const p2 = (n: number): string => String(n).padStart(2, '0');
+  return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
