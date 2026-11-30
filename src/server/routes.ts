@@ -57,7 +57,16 @@ function overview(c: ApiContext): ApiResult {
     today: today(c, now),
     conflicts: findConflicts(all, c.store.listWorkspaces()),
     activity: activity(c, sessions, now),
+    lastEvent: lastEvent(c, sessions),
   });
+}
+
+// Newest tool call or assistant message of each unfinished session; the snippet is the stored, already redacted one.
+function lastEvent(c: ApiContext, sessions: Session[]): Record<string, { type: TimelineEventType; toolName: string | null; snippet: string | null; timestamp: number }> {
+  const live = sessions.filter((s) => s.status !== 'ended').map((s) => s.id);
+  const found = c.store.lastActivityEvents(live);
+  // fromEntries defines own properties, so a session id such as "__proto__" cannot touch the prototype
+  return Object.fromEntries([...found].map(([id, e]) => [id, { type: e.type, toolName: e.toolName, snippet: e.snippet, timestamp: e.timestamp }]));
 }
 
 // Per live session: burn rate and 5-minute buckets over the last hour. One query covers all sessions.

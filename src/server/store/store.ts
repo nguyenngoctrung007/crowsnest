@@ -209,6 +209,17 @@ export class Store {
     return this.#all(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY timestamp DESC, id DESC LIMIT ?`, ...p)
       .map(toEvent);
   }
+  // Newest tool_call / assistant_message per session (sessions without one are absent). One indexed lookup per
+  // session on (session_id, timestamp): it walks back from the newest event and stops at the first match.
+  lastActivityEvents(sessionIds: string[]): Map<string, TimelineEvent> {
+    const out = new Map<string, TimelineEvent>();
+    for (const id of new Set(sessionIds)) {
+      const r = this.#get(`SELECT * FROM events WHERE session_id = ? AND type IN ('tool_call', 'assistant_message')
+        ORDER BY timestamp DESC, id DESC LIMIT 1`, id);
+      if (r) out.set(id, toEvent(r));
+    }
+    return out;
+  }
   getEvent(id: string): TimelineEvent | null {
     const r = this.#get('SELECT * FROM events WHERE id = ?', id);
     return r ? toEvent(r) : null;

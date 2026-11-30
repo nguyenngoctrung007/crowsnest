@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { EMPTY_CONTROL, fetchControl, isControlState, fetchOverview, type ControlState, type EventView, type JobView, type OverviewResp, type Session, type Workspace } from './api.ts';
 import { useRefetch } from './hooks.ts';
 import type { RecordView } from '../../src/server/views.ts';
+import { mergeLastEvent, type LastEvent } from './overviewLogic.ts';
 
 // In-memory store of everything the dashboard has seen, merged by kind + id (one Map per kind).
 // API snapshots seed it, the SSE stream keeps it current, views subscribe and re-render.
@@ -10,6 +11,7 @@ export class LiveStore {
   readonly jobs = new Map<string, JobView>();
   readonly workspaces = new Map<string, Workspace>();
   readonly events = new Map<string, EventView>(); // only for watched sessions (the stream carries all of them)
+  readonly lastEvents = new Map<string, LastEvent>(); // newest tool call / assistant message per session
   version = 0;
   summaryVersion = 0; // bumps when sessions or usage change: totals and conflicts need a refetch
   readonly #watched = new Set<string>();
@@ -31,6 +33,10 @@ export class LiveStore {
 
   seedSessions(list: Session[]): void { for (const s of list) this.sessions.set(s.id, s); this.#changed(false); }
   seedJobs(list: JobView[]): void { for (const j of list) this.jobs.set(j.id, j); this.#changed(false); }
+  seedLastEvents(map: Record<string, LastEvent>): void {
+    for (const [id, e] of Object.entries(map)) mergeLastEvent(this.lastEvents, id, e);
+    this.#changed(false);
+  }
   seedWorkspaces(list: Workspace[]): void { for (const w of list) this.workspaces.set(w.id, w); this.#changed(false); }
   seedEvents(list: EventView[]): void {
     for (const e of list) if (this.#watched.has(e.sessionId)) this.events.set(e.id, e);
@@ -44,7 +50,9 @@ export class LiveStore {
         case 'session': this.sessions.set(r.value.id, r.value); summary = true; break;
         case 'job': this.jobs.set(r.value.id, r.value); break;
         case 'workspace': this.workspaces.set(r.value.id, r.value); break;
-        case 'event': if (this.#watched.has(r.value.sessionId)) this.events.set(r.value.id, r.value); break;
+        case 'event':
+          mergeLastEvent(this.lastEvents, r.value.sessionId, r.value);
+          if (this.#watched.has(r.value.sessionId)) this.events.set(r.value.id, r.value); break;
         case 'usage': summary = true; break;
       }
     }

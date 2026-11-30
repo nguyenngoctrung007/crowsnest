@@ -5,7 +5,8 @@ import type { UsageTotals } from '../../src/server/usage.ts';
 
 export type { Conflict, EventView, JobView, Session, UsageTotals, Workspace };
 
-export interface OverviewResp { sessions: Session[]; jobs: JobView[]; today: UsageTotals; conflicts: Conflict[]; activity: Record<string, { burnRate: number; buckets: number[] }> }
+export interface OverviewResp { sessions: Session[]; jobs: JobView[]; today: UsageTotals; conflicts: Conflict[]; activity: Record<string, { burnRate: number; buckets: number[] }>;
+  lastEvent: Record<string, { type: TimelineEventType; toolName: string | null; snippet: string | null; timestamp: number }> }
 export interface SessionResp { session: Session; jobs: JobView[]; usage: UsageTotals; burnRate: number }
 export interface Cursor { before: number; beforeId: string }
 export interface EventsResp { events: EventView[]; nextCursor: Cursor | null }
