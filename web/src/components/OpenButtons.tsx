@@ -22,7 +22,7 @@ export function openErrorText(error: string, target: OpenTarget): string {
   }
 }
 
-export function OpenButtons({ kind, id, disabled }: { kind: 'session' | 'workspace'; id: string; disabled?: boolean }) {
+export function OpenButtons({ kind, id, disabled, compact = false }: { kind: 'session' | 'workspace'; id: string; disabled?: boolean; compact?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ text: string; ok: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -40,13 +40,13 @@ export function OpenButtons({ kind, id, disabled }: { kind: 'session' | 'workspa
   };
 
   return (
-    <div class="open-buttons">
+    <div class={compact ? 'open-buttons compact' : 'open-buttons'}>
       <div class="open-group" role="group" aria-label="Mở thư mục">
         {TARGETS.map((t) => (
-          <button key={t.target} type="button" title={t.title} disabled={disabled || busy} onClick={() => void click(t.target)}>
+          <button key={t.target} type="button" title={t.title} aria-label={compact ? t.title : undefined} disabled={disabled || busy} onClick={() => void click(t.target)}>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{t.icon}</svg>
-            {t.label}
+            {compact ? <span class="open-lbl">{t.label}</span> : t.label}
           </button>
         ))}
       </div>
