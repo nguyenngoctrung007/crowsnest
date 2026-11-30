@@ -211,6 +211,12 @@ pre.output {
 .fill-series-7, .seg-7 { fill: var(--series-7); }
 .stroke-series-7 { stroke: var(--series-7); }
 .bg-series-7, .seg-7 { background: var(--series-7); }
+/* Model-family series: the same colour as the model badges, so opus is purple everywhere. */
+.fill-model-opus { fill: var(--m-opus-fg); }     .bg-model-opus { background: var(--m-opus-fg); }
+.fill-model-sonnet { fill: var(--m-sonnet-fg); } .bg-model-sonnet { background: var(--m-sonnet-fg); }
+.fill-model-haiku { fill: var(--m-haiku-fg); }   .bg-model-haiku { background: var(--m-haiku-fg); }
+.fill-model-fable { fill: var(--m-fable-fg); }   .bg-model-fable { background: var(--m-fable-fg); }
+.fill-model-other { fill: var(--m-other-fg); }   .bg-model-other { background: var(--m-other-fg); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); padding: 0; margin: var(--s2) 0; font-size: 0.8125rem; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .spark { display: block; width: 100%; }
