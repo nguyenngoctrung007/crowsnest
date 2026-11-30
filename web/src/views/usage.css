@@ -1,15 +1,74 @@
 /* Usage view only. Shared chart/legend/table classes live in styles/components.css. */
 .chart .gridline { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
-.chart .seg:hover { opacity: .8; }
+.chart .slot { cursor: default; outline: none; }
+.chart .hit { fill: transparent; stroke: none; }
+.chart .slot.on .hit { fill: var(--surface-2); }
+.chart .slot:focus-visible .hit { stroke: var(--focus); stroke-width: 2; }
+.chart .tip-bg { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1; filter: drop-shadow(0 2px 6px rgb(0 0 0 / .18)); }
+.chart .tip-title { fill: var(--text); font-size: 12px; font-weight: 650; }
+.chart .tip-total { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .tip-row { fill: var(--text); font-size: 12px; }
+.chart .tip-val { font-variant-numeric: tabular-nums; fill: var(--muted); }
 .chart-note { font-size: 0.8125rem; margin: var(--s2) 0 0; }
-.legend .chip { gap: 0; color: var(--text); }
-/* Table sits flush inside its card: no second border/shadow, bleed to the card edges. */
+.legend { margin: 0 0 var(--s3); }
+.legend .chip { gap: 6px; color: var(--text); border: 0; background: transparent; padding: 0; }
+.legend .chip.clip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.legend-total { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 0; }
+.swatch { flex: none; }
+
+/* KPI row */
+.usage-kpis { margin-bottom: 0; }
+.usage-kpis .kpi-sub { white-space: normal; min-height: 1.3em; }
+.trend { color: var(--muted); }
+.info { border: 0; background: transparent; box-shadow: none; padding: 0 2px; color: var(--muted); font-size: 0.875rem; line-height: 1; cursor: help; border-radius: 50%; }
+.info:hover:not(:disabled) { background: transparent; color: var(--text); }
+.hint { margin: calc(var(--s2) * -1) 0 0; padding: var(--s2) var(--s3); font-size: 0.8125rem; color: var(--muted); background: var(--surface-2); border-radius: var(--r-sm); }
+
+/* Allocation cards */
+.alloc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); }
+.card-range { font-size: 0.8125rem; font-weight: 400; white-space: nowrap; }
+.alloc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); }
+.alloc-row { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(48px, 1fr) 3rem 4.5rem; align-items: center; column-gap: var(--s3); font-size: 0.875rem; }
+.alloc-label { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.alloc-pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.alloc-cost { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.minibar { display: block; height: 8px; border-radius: 4px; overflow: hidden; min-width: 0; }
+.minibar svg { display: block; width: 100%; height: 8px; }
+.minibar .track { fill: var(--surface-2); }
+
+/* Top sessions: table flush inside its card (no second border/shadow, bleeds to the card edges). */
 .table-wrap.flush { border: 0; box-shadow: none; border-radius: 0; background: transparent; margin: 0 calc(var(--s4) * -1) calc(var(--s4) * -1); }
 .table-wrap.flush th:first-child, .table-wrap.flush td:first-child { padding-left: var(--s4); }
 .table-wrap.flush th:last-child, .table-wrap.flush td:last-child { padding-right: var(--s4); }
-.legend .chip.clip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.table td a { overflow-wrap: normal; }
+.table td a { overflow-wrap: anywhere; }
+.sess-table td { padding-top: var(--s3); padding-bottom: var(--s3); }
+.c-title { min-width: 12rem; }
+.c-title a { font-weight: 500; }
+.sess-sub { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
+.col-share { width: 10rem; }
+.share-cell { display: grid; grid-template-columns: minmax(40px, 1fr) 2.5rem; align-items: center; gap: var(--s2); }
+
+@media (max-width: 860px) {
+  .alloc-grid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 640px) {
-  .col-cache { display: none; } /* cache read stays in the KPI row; keeps the cost column on screen */
-  .table-wrap.flush th, .table-wrap.flush td { padding-left: var(--s2); padding-right: var(--s2); }
+  .alloc-row { grid-template-columns: minmax(0, 1fr) 3rem 4.5rem; row-gap: 6px; }
+  .alloc-row .minibar { grid-column: 1 / -1; grid-row: 2; }
+  .alloc-row .alloc-label { grid-column: 1; grid-row: 1; }
+  .alloc-row .alloc-pct { grid-column: 2; grid-row: 1; }
+  .alloc-row .alloc-cost { grid-column: 3; grid-row: 1; }
+  /* Each session becomes a compact card: title / model + tokens / share + cost. */
+  .sess-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sess-table, .sess-table tbody { display: block; }
+  .sess-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); row-gap: 6px; align-items: center; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
+  .sess-table tbody tr:last-child { border-bottom: 0; }
+  .table-wrap.flush .sess-table td, .table-wrap.flush .sess-table tbody tr:last-child td { display: block; padding-top: 0; padding-bottom: 0; border: 0; }
+  .table-wrap.flush .sess-table td:first-child, .table-wrap.flush .sess-table td:last-child { padding-left: 0; padding-right: 0; }
+  .sess-table tbody tr:hover td { background: transparent; }
+  .sess-table .c-title { grid-column: 1 / -1; min-width: 0; }
+  .sess-table .c-model { grid-column: 1; grid-row: 2; }
+  .sess-table .c-tok { grid-column: 2; grid-row: 2; }
+  .sess-table .c-share { grid-column: 1; grid-row: 3; }
+  .sess-table .c-cost { grid-column: 2; grid-row: 3; }
+  .sess-table .c-share .share-cell { grid-template-columns: minmax(40px, 1fr) 2.5rem; max-width: 14rem; }
 }
