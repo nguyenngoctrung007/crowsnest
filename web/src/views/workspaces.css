@@ -34,7 +34,9 @@
 .wt-git .git-clean { color: var(--c-succeeded-fg); }
 
 .wt-note { margin: var(--s3) 0 0; font-size: 0.8125rem; color: var(--muted); }
-.wt-note.warn { color: var(--c-failed-fg); font-weight: 500; background: var(--c-failed-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); }
+/* A quiet inline line, not a filled block: several of these on one page must not shout. */
+.wt-note.warn { color: color-mix(in srgb, var(--c-waiting-fg) 55%, var(--c-failed-fg)); font-weight: 500;
+  background: none; padding: 0; border-radius: 0; } /* undo the generic .warn chip */
 
 .sess-list { list-style: none; margin: var(--s3) 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
 .sess-list li { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto 84px; align-items: center; gap: var(--s3); padding: 6px var(--s3); font-size: 0.8125rem; }

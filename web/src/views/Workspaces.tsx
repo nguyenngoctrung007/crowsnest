@@ -58,7 +58,9 @@ function WorktreeNode({ ws, sessions, high, info, now }: { ws: Workspace; sessio
       <div class="wt-row">
         <div class="wt-info">
           <div class="wt-title">
-            <span class="wt-name">{baseName(ws.path) || ws.path}{sub && <span class="wt-sub"> / {sub}</span>}</span>
+            {/* The repo name is already the card title: the main worktree is named by its role, not repeated. */}
+            <span class="wt-name">{ws.repoRoot && !ws.isWorktree ? 'Worktree chính' : (baseName(ws.path) || ws.path)}
+              {sub && <span class="wt-sub"> / {sub}</span>}</span>
             {ws.isWorktree && <span class="wt-tag">worktree</span>}
           </div>
           <div class="wt-path" title={full}>{shortenPath(full)}</div>
