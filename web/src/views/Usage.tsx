@@ -3,13 +3,13 @@ import { useEffect, useState } from 'preact/hooks';
 import {
   errorMessage, fetchOverview, fetchUsage, fetchUsageDays, fetchWorkspaces, type UsageResp,
 } from '../api.ts';
-import { BarChart, type Bar } from '../components/BarChart.tsx';
+import { BarChart, paletteClass, type Bar } from '../components/BarChart.tsx';
 import { Card } from '../components/Card.tsx';
 import { Kpi } from '../components/Kpi.tsx';
 import { ModelBadge } from '../components/ModelBadge.tsx';
 import { Segmented } from '../components/Segmented.tsx';
 import { sessionTitle } from '../components/SessionRow.tsx';
-import { baseName, formatCost, formatStamp, formatTokens, modelLabel, uniqueLabels } from '../format.ts';
+import { baseName, formatCost, formatStamp, formatTokens, modelFamily, modelLabel, uniqueLabels } from '../format.ts';
 import { sessionHref } from '../hooks.ts';
 import { store, useConnection, useLive } from '../live.ts';
 import {
@@ -18,6 +18,13 @@ import {
 } from '../usageLogic.ts';
 
 const MAX_SERIES = 6; // the rest is folded into "Khác"
+
+// Colour per series: by model the family colour (same as every model badge), by repo the chart palette.
+// Index `keys.length` is the folded "Khác" series.
+function colorsFor(split: Split, keys: string[]): (i: number) => string {
+  if (split === 'repo') return paletteClass;
+  return (i) => `model-${i < keys.length ? modelFamily(keys[i]!) : 'other'}`;
+}
 const TOP_SESSIONS = 10;
 type Split = 'repo' | 'model';
 
@@ -63,12 +70,12 @@ function useRemote<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[]
 }
 
 // Horizontal proportion bar drawn with SVG attributes (no inline style); fraction 0..1.
-function MiniBar({ frac, series = 0 }: { frac: number; series?: number }) {
+function MiniBar({ frac, color = paletteClass(0) }: { frac: number; color?: string }) {
   return (
     <span class="minibar" aria-hidden="true">
       <svg viewBox="0 0 100 8" preserveAspectRatio="none">
         <rect class="track" width="100" height="8" />
-        {frac > 0 && <rect class={`fill-series-${series % 8}`} width={Math.max(2, frac * 100)} height="8" />}
+        {frac > 0 && <rect class={`fill-${color}`} width={Math.max(2, frac * 100)} height="8" />}
       </svg>
     </span>
   );
@@ -80,6 +87,7 @@ function Allocation({ title, split, groups, range }: { title: string; split: Spl
   const rows: AllocRow[] = groups ? foldOther(groups.map((g) => ({ key: g.key, headline: g.totals.headline, costUsd: g.totals.costUsd })), MAX_SERIES) : [];
   const named = rows.filter((r) => !r.other);
   const names = labelsFor(split, named.map((r) => r.key));
+  const colorOf = colorsFor(split, named.map((r) => r.key));
   return (
     <Card title={title} actions={<span class="muted card-range">{range} ngày · % theo token</span>}>
       {groups === null ? <p class="muted">Đang tải…</p> : rows.length === 0 ? <p class="muted">Chưa có dữ liệu.</p> : (
@@ -88,8 +96,8 @@ function Allocation({ title, split, groups, range }: { title: string; split: Spl
             const label = r.other ? 'Khác' : names[i]!;
             return (
               <li key={r.key} class="alloc-row">
-                <span class="alloc-label" title={label}><span class={`swatch bg-series-${i % 8}`} aria-hidden="true" /><span class="ellipsis">{label}</span></span>
-                <MiniBar frac={r.share} series={i} />
+                <span class="alloc-label" title={label}><span class={`swatch bg-${colorOf(r.other ? named.length : i)}`} aria-hidden="true" /><span class="ellipsis">{label}</span></span>
+                <MiniBar frac={r.share} color={colorOf(r.other ? named.length : i)} />
                 <span class="alloc-pct">{formatPercent(r.share)}</span>
                 <span class="alloc-cost" title={`${formatTokens(r.headline)} token`}>{r.costUsd === null ? `${formatTokens(r.headline)} tk` : formatCost(r.costUsd)}</span>
               </li>
@@ -191,6 +199,7 @@ export function Usage() {
   const named = ranked.slice(0, MAX_SERIES).map(([k]) => k);
   const hasOther = ranked.length > MAX_SERIES;
   const legend = [...labelsFor(split, named), ...(hasOther ? ['Khác'] : [])];
+  const chartColor = colorsFor(split, named);
   const legendTotals = [...named.map((k) => overall.get(k) ?? 0), ...(hasOther ? [ranked.slice(MAX_SERIES).reduce((a, [, v]) => a + v, 0)] : [])];
 
   const rowsByDay = (days.data ?? []).map((d) => {
@@ -239,10 +248,10 @@ export function Usage() {
           <>
             <ul class="legend">
               {legend.map((l, i) => (
-                <li key={i} class="chip clip" title={l}><span class={`swatch bg-series-${i % 8}`} aria-hidden="true" />{l}<span class="legend-total">{formatTokens(legendTotals[i]!)}</span></li>
+                <li key={i} class="chip clip" title={l}><span class={`swatch bg-${chartColor(i)}`} aria-hidden="true" />{l}<span class="legend-total">{formatTokens(legendTotals[i]!)}</span></li>
               ))}
             </ul>
-            <BarChart bars={bars} formatValue={formatTokens} ariaLabel={`Token mỗi ngày, chia theo ${split === 'model' ? 'model' : 'repo'}. Cao nhất: ${peakText}.`} />
+            <BarChart bars={bars} formatValue={formatTokens} colorOf={chartColor} ariaLabel={`Token mỗi ngày, chia theo ${split === 'model' ? 'model' : 'repo'}. Cao nhất: ${peakText}.`} />
             <p class="muted chart-note">Token = input + output + cache ghi; cache đọc tính riêng.</p>
           </>
         )}

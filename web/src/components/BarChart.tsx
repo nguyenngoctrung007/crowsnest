@@ -10,8 +10,11 @@ export interface Bar { label: string; segments: Segment[]; tip: Tip }
 const H = 240;
 const PAD = { top: 10, right: 4, bottom: 26, left: 48 };
 
-export function BarChart({ bars, ariaLabel, formatValue = String }: {
-  bars: Bar[]; ariaLabel: string; formatValue?: (n: number) => string;
+// Colour class suffix for a series index; callers can map indices to fixed colours (e.g. one per model family).
+export const paletteClass = (i: number): string => `series-${i % 8}`;
+
+export function BarChart({ bars, ariaLabel, formatValue = String, colorOf = paletteClass }: {
+  bars: Bar[]; ariaLabel: string; formatValue?: (n: number) => string; colorOf?: (series: number) => string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(640);
@@ -61,7 +64,7 @@ export function BarChart({ bars, ariaLabel, formatValue = String }: {
               {bar.segments.filter((s) => s.value > 0).map((s, j) => {
                 const h = Math.max(1, (s.value / max) * innerH);
                 top -= h;
-                return <rect key={j} class={`seg fill-series-${s.series % 8}`} x={x} y={top} width={barW} height={h} />;
+                return <rect key={j} class={`seg fill-${colorOf(s.series)}`} x={x} y={top} width={barW} height={h} />;
               })}
               {(bars.length - 1 - i) % labelEvery === 0 && (
                 <text class="tick" x={cx(i)} y={H - 8} text-anchor="middle">{shortDay(bar.label)}</text>
@@ -78,7 +81,7 @@ export function BarChart({ bars, ariaLabel, formatValue = String }: {
               const ry = tb.y + TIP.pad + 11 + TIP.head * 2 + k * TIP.row;
               return (
                 <g key={k}>
-                  <rect class={`fill-series-${l.series % 8}`} x={tb.x + TIP.pad} y={ry - 9} width="9" height="9" rx="2" />
+                  <rect class={`fill-${colorOf(l.series)}`} x={tb.x + TIP.pad} y={ry - 9} width="9" height="9" rx="2" />
                   <text class="tip-row" x={tb.x + TIP.pad + TIP.swatch} y={ry}>{truncate(l.label, TIP.maxLabel)}</text>
                   <text class="tip-row tip-val" x={tb.x + tb.w - TIP.pad} y={ry} text-anchor="end">{l.value}</text>
                 </g>
