@@ -63,7 +63,24 @@ export function activityLine(ev: LastEvent | undefined | null): ActivityLine {
     return { kind: 'text', label: 'Claude:', snippet, mono: false, title: `Claude: ${snippet}`.trim() };
   }
   const label = `▸ ${ev.toolName ?? 'Tool'}`;
-  return { kind: 'tool', label, snippet, mono: ev.toolName !== null && MONO_TOOLS.has(ev.toolName), title: `${label} ${snippet}`.trim() };
+  const shown = toolGist(snippet);
+  return { kind: 'tool', label, snippet: shown, mono: ev.toolName !== null && MONO_TOOLS.has(ev.toolName), title: `${label} ${shown}`.trim() };
+}
+
+// A tool_call snippet is the (redacted, possibly cut) JSON of the tool input. Show its gist - the command, path,
+// pattern or URL - instead of raw JSON. Works on truncated JSON, so it reads the first matching key by regex.
+const GIST_KEYS = ['command', 'file_path', 'notebook_path', 'pattern', 'path', 'url', 'query', 'description', 'prompt'];
+export function toolGist(snippet: string): string {
+  if (!snippet.startsWith('{')) return snippet;
+  for (const key of GIST_KEYS) {
+    const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)("|…?$)`).exec(snippet);
+    if (m && m[1]) {
+      let v = m[1];
+      try { v = JSON.parse(`"${v}"`) as string; } catch { /* cut mid-escape: keep the raw text */ }
+      return m[2] === '"' ? v : `${v.replace(/…$/, '')}…`;
+    }
+  }
+  return snippet;
 }
 
 // Keeps the newer of the stored and the incoming tool_call / assistant_message; other event types are ignored.

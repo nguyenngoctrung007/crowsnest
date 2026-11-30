@@ -73,3 +73,14 @@ test('repoName / jobStats / formatHm', () => {
   ], now), { running: 1, failed: 1 });
   assert.equal(formatHm(new Date(2026, 10, 30, 9, 5).getTime()), '09:05');
 });
+
+test('toolGist shows the command, path or pattern instead of raw JSON, also when the JSON was cut', async () => {
+  const { toolGist } = await import('../../web/src/overviewLogic.ts');
+  assert.equal(toolGist('{"command":"npm test -- --coverage","description":"Run tests"}'), 'npm test -- --coverage');
+  assert.equal(toolGist('{"file_path":"db/migrations/0042_index.sql","old_string":"x"}'), 'db/migrations/0042_index.sql');
+  assert.equal(toolGist('{"file_path":"db/migrations/0042_ind…'), 'db/migrations/0042_ind…');
+  assert.equal(toolGist('{"pattern":"sso/callback","path":"src"}'), 'sso/callback');
+  assert.equal(toolGist('{"command":"echo \\"hi\\""}'), 'echo "hi"');
+  assert.equal(toolGist('{"foo":1}'), '{"foo":1}');
+  assert.equal(toolGist('plain text'), 'plain text');
+});

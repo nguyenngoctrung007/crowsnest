@@ -103,7 +103,6 @@ function SessionLine({ s, repo, now }: { s: Session; repo: string; now: number }
       <StatusBadge status={s.status} inferred={s.statusSource === 'inferred'} />
       <a class="row-title ellipsis ov-line-name" href={sessionHref(s.id)} title={`${title} (${s.id.slice(0, 8)})`}>{title}</a>
       <span class="ov-line-sub">
-        <span class="ov-line-stamp"><SessionStamp session={s} /></span>
         <span class="ov-line-repo"><Repo repo={repo} title={title} /></span>
       </span>
       <span class="ov-line-time stamp">{at !== null && at !== undefined ? relativeAgo(at, now) : ''}</span>
@@ -196,7 +195,7 @@ export function Overview() {
           sub={failed > 0 ? <span class="kpi-bad">{failed} lỗi trong 1 giờ qua</span> : 'không có lỗi gần đây'} />
         <Kpi label="Cảnh báo" value={<span class={conflicts.length > 0 ? 'kpi-warn' : 'kpi-ok'}>{conflicts.length > 0 ? `⚠ ${conflicts.length}` : '0'}</span>}
           sub={conflicts.length > 0
-            ? <><span>thư mục có 2+ session</span> · <a href="#/workspaces">Xem Workspaces →</a></>
+            ? <><span>thư mục có 2+ session</span><br /><a href="#/workspaces">Xem Workspaces →</a></>
             : <span class="muted">Không có cảnh báo</span>} />
       </div>
 
@@ -216,7 +215,7 @@ export function Overview() {
       {groups.working.length > 0 && (
         <section aria-labelledby="ov-working">
           <h2 class="section-title" id="ov-working">Đang làm <span class="count">{groups.working.length}</span></h2>
-          <div class="grid-cards ov-cards">
+          <div class={`grid-cards ov-cards${groups.working.length >= 2 ? ' fit' : ''}`}>
             {groups.working.map((s) => (
               <WorkingCard key={s.id} s={s} repo={repoOf(s)} now={now} activity={summary?.activity[s.id]} last={store.lastEvents.get(s.id)} counts={counts.get(s.id)} />
             ))}

@@ -57,7 +57,7 @@ a.session-card:hover .session-card-title { color: var(--accent); }
 .session-card-foot { color: var(--muted); font-size: 0.8125rem; border-top: 1px solid var(--border); padding-top: var(--s2); }
 
 /* Idle / stopped / automated lists: status | name | repo | time | model */
-.ov-line { display: grid; grid-template-columns: 6.75rem minmax(0, 1.5fr) 6.5rem minmax(0, 1fr) 7rem 5.5rem; align-items: center; gap: var(--s3);
+.ov-line { display: grid; grid-template-columns: 6.75rem minmax(0, 2fr) minmax(0, 1fr) 7rem 5.5rem; align-items: center; gap: var(--s3);
   padding: var(--s2) 0; border-top: 1px solid var(--border); }
 .ov-line:first-child { border-top: 0; }
 .ov-line > .pill { justify-self: start; }
