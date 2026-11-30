@@ -16,7 +16,7 @@ export function JobItem({ job, now, sessionLabel, withOutput = false }: {
   const duration = started !== null && job.endedAt !== null ? formatDuration(job.endedAt - started) : null;
   const title = job.description ?? JOB_KIND[job.kind] ?? job.kind;
   return (
-    <li class="row job">
+    <li class={job.status === 'failed' ? 'row job job-failed' : 'row job'}>
       <div class="row-main">
         <StatusBadge status={job.status} />
         <span class="row-lead">

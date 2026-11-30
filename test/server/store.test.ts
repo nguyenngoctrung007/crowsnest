@@ -96,6 +96,25 @@ test('listEvents pages by timestamp desc', () => {
   s.close();
 });
 
+test('lastActivityEvents: newest tool_call/assistant_message per session, other types ignored', () => {
+  const s = Store.open(':memory:');
+  s.apply([
+    event({ id: 'a1', sessionId: 'a', timestamp: 10, type: 'tool_call' }),
+    event({ id: 'a2', sessionId: 'a', timestamp: 20, type: 'assistant_message' }),
+    event({ id: 'a3', sessionId: 'a', timestamp: 30, type: 'tool_result' }),
+    event({ id: 'a4', sessionId: 'a', timestamp: 40, type: 'user_message' }),
+    event({ id: 'b1', sessionId: 'b', timestamp: 5, type: 'status_changed' }),
+    event({ id: 'c1', sessionId: 'c', timestamp: 7, type: 'tool_call' }),
+    event({ id: 'c2', sessionId: 'c', timestamp: 7, type: 'tool_call' }),
+  ].map((value): CollectorRecord => ({ kind: 'event', value })));
+  const m = s.lastActivityEvents(['a', 'b', 'c', 'zzz']);
+  assert.equal(m.get('a')?.id, 'a2');
+  assert.equal(m.has('b'), false);
+  assert.equal(m.get('c')?.id, 'c2'); // same timestamp: higher id wins
+  assert.equal(m.has('zzz'), false);
+  s.close();
+});
+
 test('list filters for sessions and jobs', () => {
   const s = Store.open(':memory:');
   s.apply([{ kind: 'session', value: session() },

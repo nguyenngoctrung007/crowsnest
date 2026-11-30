@@ -383,6 +383,31 @@ test('overview includes activity for live sessions only', async () => {
   } finally { await c.close(); }
 });
 
+test('overview lastEvent: newest tool_call or assistant_message of unfinished sessions only', async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
+    c.store.apply([
+      { kind: 'session', value: session() },
+      { kind: 'session', value: session({ id: 'idle1', status: 'idle' }) },
+      { kind: 'session', value: session({ id: 'gone', status: 'ended', endedAt: now - 60_000 }) },
+      { kind: 'session', value: session({ id: '__proto__' }) },
+      { kind: 'event', value: event({ id: 'a', timestamp: now - 5000, type: 'tool_call', toolName: 'Read', snippet: 'a.ts' }) },
+      { kind: 'event', value: event({ id: 'b', timestamp: now - 4000, type: 'assistant_message', toolName: null, snippet: 'done' }) },
+      { kind: 'event', value: event({ id: 'c', timestamp: now - 3000, type: 'tool_call', toolName: 'Bash', snippet: 'npm test' }) },
+      { kind: 'event', value: event({ id: 'd', timestamp: now - 2000, type: 'tool_result', toolName: 'Bash', snippet: 'ok' }) },
+      { kind: 'event', value: event({ id: 'e', timestamp: now - 1000, type: 'user_message', toolName: null, snippet: 'hi' }) },
+      { kind: 'event', value: event({ id: 'g', sessionId: 'gone', timestamp: now - 1000, snippet: 'x' }) },
+      { kind: 'event', value: event({ id: 'p', sessionId: '__proto__', timestamp: now - 1000, snippet: 'p' }) },
+    ]);
+    const o = json(await send(c.port, '/api/overview'));
+    assert.deepEqual(Object.keys(o.lastEvent).sort(), ['__proto__', 's1']);
+    assert.deepEqual(o.lastEvent.s1, { type: 'tool_call', toolName: 'Bash', snippet: 'npm test', timestamp: now - 3000 });
+    assert.equal(JSON.stringify(o.lastEvent).includes('detailRef'), false);
+    assert.equal(JSON.stringify(o.lastEvent).includes('projects'), false);
+  } finally { await c.close(); }
+});
+
 test('overview includes sessions ended within 24 h (cap 50, newest first), not older', async () => {
   const c = await setup();
   try {

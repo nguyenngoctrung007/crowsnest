@@ -12,6 +12,7 @@
 .banner a.waiting-name { font-size: 1rem; font-weight: 650; color: var(--text); text-decoration: none; }
 .banner a.waiting-name:hover { text-decoration: underline; }
 .waiting-title .stamp { color: inherit; opacity: .75; }
+.waiting-title .repo { color: inherit; opacity: .8; flex: none; max-width: 14ch; }
 .waiting-reason { font-size: 0.875rem; }
 .waiting-side { display: flex; align-items: center; gap: var(--s3); flex: none; }
 .waiting-time { font-variant-numeric: tabular-nums; font-weight: 650; white-space: nowrap; }
@@ -21,23 +22,61 @@
   .waiting-main { order: 2; flex: 1 0 100%; }
 }
 
-/* Working sessions */
-.session-card { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); }
+/* Repo name next to a session title; dimmed when it only repeats the title. */
+.repo { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.repo.dim { opacity: .55; }
+
+/* KPI row */
+.kpi-status { display: flex; flex-wrap: wrap; gap: 0 var(--s3); font-size: 1rem; line-height: 1.6; letter-spacing: 0; }
+.kpi-status .st { white-space: nowrap; }
+.kpi-status .st-zero { opacity: .45; }
+.kpi-status .dot { vertical-align: 1px; margin-right: 2px; }
+.kpi .trend { color: var(--muted); }
+.kpi .trend-up, .kpi .trend-down { color: var(--text); font-weight: 600; }
+.kpi-bad { color: var(--c-failed-fg); font-weight: 600; }
+.kpi-warn { color: var(--c-waiting-fg); }
+.kpi-ok { color: var(--muted); opacity: .6; }
+.kpi-sub a { color: var(--accent); white-space: nowrap; }
+
+/* Working sessions: the whole card is a link */
+a.session-card { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); color: inherit; text-decoration: none; min-width: 0; }
 .session-card-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.session-card-title { font-weight: 650; color: var(--text); text-decoration: none; min-width: 0; flex: 1; }
-.session-card-title:hover { color: var(--accent); }
+.session-card-title { font-weight: 650; min-width: 0; flex: 1; }
+a.session-card:hover .session-card-title { color: var(--accent); }
 .session-card-head .badge { flex: none; }
-.session-card-status { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.session-card-rate { margin-left: auto; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.session-card .spark { height: 36px; margin-top: var(--s1); }
+.session-card .meta { font-size: 0.8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; font-size: 0.8125rem; background: var(--surface-2); border-radius: var(--r-sm); padding: 6px var(--s2); }
+.activity.none { color: var(--muted); }
+.activity-tool, .activity-who { font-weight: 650; flex: none; color: var(--c-working-fg); }
+.activity-who { color: var(--muted); }
+.activity-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-text.mono { font-family: var(--mono); font-size: 0.78rem; }
+.session-card-spark { display: flex; align-items: center; gap: var(--s3); }
+.session-card-spark .spark { height: 32px; flex: 1; min-width: 0; }
+.session-card-rate { flex: none; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .session-card-foot { color: var(--muted); font-size: 0.8125rem; border-top: 1px solid var(--border); padding-top: var(--s2); }
 
-/* Conflicts */
-.conflict-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); }
-.conflict-row .chip { min-width: 6.5rem; justify-content: center; }
-.chip.conflict-high { color: var(--c-waiting-fg); background: var(--c-waiting-bg); border-color: transparent; font-weight: 600; }
-.conflict-sessions { min-width: 0; font-size: 0.875rem; }
-.conflict-sessions .sep { color: var(--muted); }
+/* Idle / stopped / automated lists: status | name | repo | time | model */
+.ov-line { display: grid; grid-template-columns: 6.75rem minmax(0, 1.5fr) 6.5rem minmax(0, 1fr) 7rem 5.5rem; align-items: center; gap: var(--s3);
+  padding: var(--s2) 0; border-top: 1px solid var(--border); }
+.ov-line:first-child { border-top: 0; }
+.ov-line > .pill { justify-self: start; }
+.ov-line-name { min-width: 0; }
+.ov-line-sub { display: contents; }
+.ov-line-repo { min-width: 0; display: flex; }
+.ov-line-time { text-align: right; }
+.ov-line-model { display: flex; justify-content: flex-end; }
+@media (max-width: 640px) {
+  .ov-line { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+  .ov-line-name { grid-column: 2; }
+  .ov-line-model { grid-column: 3; grid-row: 1; }
+  .ov-line-sub { display: flex; align-items: baseline; gap: var(--s2); grid-column: 2; grid-row: 2; min-width: 0; }
+  .ov-line-time { grid-column: 3; grid-row: 2; }
+}
+.overview .kpi-sub { white-space: normal; overflow: visible; }
+
+/* Jobs: a failed one stands out */
+.job-failed { background: var(--c-failed-bg); border-radius: var(--r-sm); padding-left: var(--s2); padding-right: var(--s2); }
 
 .auto-group { padding: var(--s3) var(--s4); }
 .auto-group > summary { cursor: pointer; }
