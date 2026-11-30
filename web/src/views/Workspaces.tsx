@@ -5,54 +5,78 @@ import { Banner } from '../components/Banner.tsx';
 import { Card } from '../components/Card.tsx';
 import { OpenButtons } from '../components/OpenButtons.tsx';
 import { ModelBadge } from '../components/ModelBadge.tsx';
+import { Segmented } from '../components/Segmented.tsx';
 import { StatusBadge } from '../components/StatusBadge.tsx';
-import { SessionStamp, sessionTitle } from '../components/SessionRow.tsx';
-import { baseName, pathKey, remoteHost, subPath } from '../format.ts';
+import { sessionTitle } from '../components/SessionRow.tsx';
+import { baseName, formatStamp, pathKey, relativeAgo, remoteHost, subPath } from '../format.ts';
 import { sessionHref, useRefetch } from '../hooks.ts';
 import { useConnection, useLive } from '../live.ts';
+import {
+  attentionRank, compareAttention, FILTER_KEY, gitParts, lastActivity, needsAttention, parseFilter, shortenPath,
+  statusParts, summarize, summaryParts, type Filter,
+} from '../workspaceLogic.ts';
 
 const ACTIVE = new Set(['working', 'waiting_for_user', 'idle']);
+const FILTERS: { value: Filter; label: string }[] = [{ value: 'attention', label: 'Cần chú ý' }, { value: 'all', label: 'Tất cả' }];
 
-function SessionChips({ sessions }: { sessions: Session[] }) {
+function loadFilter(): Filter {
+  try { return parseFilter(window.localStorage.getItem(FILTER_KEY)); } catch { return 'all'; }
+}
+function saveFilter(f: Filter): void {
+  try { window.localStorage.setItem(FILTER_KEY, f); } catch { /* storage unavailable: choice just isn't remembered */ }
+}
+
+const GIT_TITLES: Record<string, string> = { ahead: 'Số commit local chưa đẩy', behind: 'Số commit remote chưa kéo về' };
+
+function SessionList({ sessions, now }: { sessions: Session[]; now: number }) {
   return (
-    <ul class="sess-chips">
-      {sessions.map((s) => (
-        <li key={s.id}>
-          <StatusBadge status={s.status} inferred={s.statusSource === 'inferred'} />
-          <a href={sessionHref(s.id)} title={`${sessionTitle(s)} (${s.id.slice(0, 8)})`}>{sessionTitle(s)}</a>
-          <SessionStamp session={s} />
-          <ModelBadge model={s.model} />
-        </li>
-      ))}
+    <ul class="sess-list">
+      {sessions.map((s) => {
+        const t = s.lastActivityAt ?? s.startedAt;
+        return (
+          <li key={s.id}>
+            <StatusBadge status={s.status} inferred={s.statusSource === 'inferred'} />
+            <a class="sess-name" href={sessionHref(s.id)} title={`${sessionTitle(s)} (${s.id.slice(0, 8)})`}>{sessionTitle(s)}</a>
+            <span class="sess-model"><ModelBadge model={s.model} /></span>
+            <span class="stamp" title={s.startedAt === null ? undefined : `Bắt đầu ${formatStamp(s.startedAt)}`}>{t === null ? '' : relativeAgo(t, now)}</span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
-function WorktreeNode({ ws, sessions, conflicted }: { ws: Workspace; sessions: Session[]; conflicted: boolean }) {
+function WorktreeNode({ ws, sessions, high, info, now }: { ws: Workspace; sessions: Session[]; high: boolean; info: boolean; now: number }) {
   // A workspace opened in a subfolder of its worktree: show that folder (from a session's cwd, original case).
   const sub = sessions.map((s) => subPath(ws.path, s.cwd)).find((p) => p !== '') ?? '';
   const live = sessions.filter((s) => s.status !== 'ended');
   const ended = sessions.filter((s) => s.status === 'ended');
+  const full = sub ? `${ws.path} / ${sub}` : ws.path;
+  const sharing = live.filter((s) => s.mode === 'interactive' && ACTIVE.has(s.status)).length;
   return (
     <li class="wt">
-      <div class="wt-head">
-        <span class="wt-name" title={sub ? `${ws.path} / ${sub}` : ws.path}>
-          {baseName(ws.path) || ws.path}{sub && <span class="wt-sub"> / {sub}</span>}
-        </span>
-        {ws.isWorktree && <span class="chip">worktree</span>}
-        {ws.branch && <code class="chip branch clip" title={ws.branch}>{ws.branch}</code>}
-        {ws.dirty === true && <span class="chip dirty">có thay đổi</span>}
-        {ws.dirty === false && <span class="chip clean">sạch</span>}
-        {!!ws.ahead && <span class="chip sync" title="Số commit local chưa đẩy">↑{ws.ahead}</span>}
-        {!!ws.behind && <span class="chip sync" title="Số commit remote chưa kéo về">↓{ws.behind}</span>}
-        {conflicted && <span class="chip conflict">trùng session</span>}
+      <div class="wt-row">
+        <div class="wt-info">
+          <div class="wt-title">
+            <span class="wt-name">{baseName(ws.path) || ws.path}{sub && <span class="wt-sub"> / {sub}</span>}</span>
+            {ws.isWorktree && <span class="wt-tag">worktree</span>}
+          </div>
+          <div class="wt-path" title={full}>{shortenPath(full)}</div>
+          <div class="wt-git">
+            {gitParts(ws).map((p) => (
+              <span key={p.kind} class={`git-${p.kind}`} title={GIT_TITLES[p.kind] ?? (p.kind === 'branch' ? ws.branch ?? undefined : undefined)}>{p.text}</span>
+            ))}
+          </div>
+        </div>
+        <OpenButtons kind="workspace" id={ws.id} compact />
       </div>
-      <OpenButtons kind="workspace" id={ws.id} />
-      {live.length > 0 && <SessionChips sessions={live} />}
+      {high && <p class="wt-note warn">⚠ {Math.max(sharing, 2)} session cùng sửa thư mục này — có thể ghi đè lẫn nhau</p>}
+      {!high && info && <p class="wt-note">Cùng repo với worktree khác đang có session</p>}
+      {live.length > 0 && <SessionList sessions={live} now={now} />}
       {ended.length > 0 && (
         <details class="wt-ended">
           <summary>{ended.length} session đã dừng</summary>
-          <SessionChips sessions={ended} />
+          <SessionList sessions={ended} now={now} />
         </details>
       )}
     </li>
@@ -63,6 +87,8 @@ export function Workspaces() {
   const store = useLive();
   const { resyncs } = useConnection();
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [filter, setFilter] = useState<Filter>(loadFilter);
+  const now = Date.now();
 
   const error = useRefetch(async (signal) => {
     const r = await fetchWorkspaces(signal);
@@ -80,7 +106,6 @@ export function Workspaces() {
   for (const list of sessionsBy.values()) list.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
 
   // repo -> worktrees, keyed by the normalized repo root (one repo seen through differently-cased paths stays one card).
-  // Workspaces without a known repo root form their own group.
   const repos = new Map<string, { root: string; list: Workspace[] }>();
   const rootOf = (w: Workspace): string => w.repoRoot ?? w.path;
   for (const w of store.workspaces.values()) {
@@ -88,49 +113,64 @@ export function Workspaces() {
     const g = repos.get(key);
     if (g) g.list.push(w); else repos.set(key, { root: rootOf(w), list: [w] });
   }
-  const conflictedWs = new Set(conflicts.filter((c) => c.level === 'high').flatMap((c) => c.workspaceIds));
-  const repoList = [...repos].sort(([a], [b]) => (baseName(a) < baseName(b) ? -1 : baseName(a) > baseName(b) ? 1 : 0));
+  const highWs = new Set(conflicts.filter((c) => c.level === 'high').flatMap((c) => c.workspaceIds));
+  const infoWs = new Set(conflicts.filter((c) => c.level === 'info').flatMap((c) => c.workspaceIds));
+  const wsHigh = (w: Workspace): boolean => highWs.has(w.id) && (sessionsBy.get(w.id) ?? []).some((s) => s.mode === 'interactive' && ACTIVE.has(s.status));
+  const liveOf = (w: Workspace): Session[] => (sessionsBy.get(w.id) ?? []).filter((s) => s.status !== 'ended');
 
   const repoOf = (wsId: string): string | undefined => {
     const w = store.workspaces.get(wsId);
     return w ? pathKey(rootOf(w)) : undefined;
   };
-  const conflictsByRepo = new Map<string, Conflict[]>();
-  const orphans: Conflict[] = [];
-  for (const c of conflicts) {
-    const roots = new Set(c.workspaceIds.map(repoOf).filter((r): r is string => r !== undefined));
-    if (roots.size === 0) orphans.push(c);
-    for (const r of roots) conflictsByRepo.set(r, [...(conflictsByRepo.get(r) ?? []), c]);
-  }
-  const summary = (cs: Conflict[]): string => {
-    const high = cs.filter((c) => c.level === 'high').length;
-    const info = cs.length - high;
-    return [high > 0 && `${high} nhóm session trùng thư mục`, info > 0 && `${info} nhóm cùng repo khác worktree`].filter(Boolean).join(', ');
-  };
+  const orphans = conflicts.filter((c) => c.workspaceIds.map(repoOf).every((r) => r === undefined));
+
+  const cards = [...repos].map(([key, { root, list }]) => {
+    const wts = list.map((w) => ({
+      w, live: liveOf(w), rank: attentionRank(liveOf(w), wsHigh(w)),
+      activity: lastActivity(liveOf(w)), name: w.path, main: !w.isWorktree,
+    })).sort(compareAttention);
+    const live = wts.flatMap((x) => x.live);
+    return { key, root, wts, live, rank: Math.min(...wts.map((x) => x.rank)), activity: lastActivity(live), name: baseName(root).toLowerCase() };
+  }).sort(compareAttention);
+
+  const allLive = cards.flatMap((c) => c.live);
+  const wsCount = cards.reduce((n, c) => n + c.wts.length, 0);
+  const parts = summaryParts(summarize(cards.length, wsCount, allLive, conflicts));
+  const shown = filter === 'attention' ? cards.filter((c) => needsAttention(c.rank)) : cards;
+  const pick = (f: Filter): void => { setFilter(f); saveFilter(f); };
 
   return (
     <div class="stack">
-      <div class="page-head"><h1>Workspaces</h1></div>
+      <div class="page-head">
+        <div class="ws-head">
+          <h1>Workspaces</h1>
+          {parts.length > 0 && (
+            <p class="ws-summary">
+              {parts.map((p) => <span key={p.key} class={p.tone ? `sum-${p.tone}` : undefined}>{p.text}</span>)}
+            </p>
+          )}
+        </div>
+        <Segmented value={filter} options={FILTERS} onChange={pick} label="Bộ lọc" />
+      </div>
       {error && <p class="error" role="alert">Không tải được dữ liệu: {error}</p>}
-      {orphans.length > 0 && <Banner tone="warning">Có {summary(orphans)}.</Banner>}
-      {repoList.length === 0 && !error && <p class="muted">Chưa có workspace nào.</p>}
-      {repoList.map(([key, { root, list }]) => {
-        const rc = conflictsByRepo.get(key) ?? [];
-        const high = rc.some((c) => c.level === 'high');
-        const host = remoteHost(list.find((w) => w.remoteUrl)?.remoteUrl ?? null);
+      {orphans.length > 0 && <Banner tone="warning">Có {orphans.length} nhóm session trùng thư mục hoặc repo.</Banner>}
+      {cards.length === 0 && !error && <p class="muted">Chưa có workspace nào.</p>}
+      {cards.length > 0 && shown.length === 0 && <p class="muted">Không có repo nào cần chú ý.</p>}
+      {shown.map(({ key, root, wts, live, rank }) => {
+        const host = remoteHost(wts.find((x) => x.w.remoteUrl)?.w.remoteUrl ?? null);
+        const st = statusParts(live);
         return (
-          <Card key={key} title={baseName(root) || root} tone={high ? 'warning' : 'default'}
-            actions={host ? <span class="chip clip" title={host}>{host}</span> : undefined}>
-            <div class="repo-sub">
-              <span class="path" title={root}>{root}</span>
-              {rc.length > 0 && <span class={high ? 'repo-note warn-note' : 'repo-note'}>Có {summary(rc)}</span>}
-            </div>
+          <Card key={key} class={rank === 0 ? 'ws-waiting' : rank === 1 ? 'ws-conflict' : undefined}
+            title={<><span title={root}>{baseName(root) || root}</span>{host && <span class="repo-host">{host}</span>}</>}
+            actions={st.length > 0 ? (
+              <span class="repo-status">
+                {st.map((p) => <span key={p.key} class={`rs-${p.key}`}>{p.text}</span>)}
+              </span>
+            ) : undefined}>
             <ul class="wt-list">
-              {list.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.id < b.id ? -1 : 1)).map((w) => {
-                const ss = sessionsBy.get(w.id) ?? [];
-                const hasActive = ss.some((s) => s.mode === 'interactive' && ACTIVE.has(s.status));
-                return <WorktreeNode key={w.id} ws={w} sessions={ss} conflicted={conflictedWs.has(w.id) && hasActive} />;
-              })}
+              {wts.map(({ w }) => (
+                <WorktreeNode key={w.id} ws={w} sessions={sessionsBy.get(w.id) ?? []} high={wsHigh(w)} info={infoWs.has(w.id)} now={now} />
+              ))}
             </ul>
           </Card>
         );

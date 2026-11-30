@@ -7,3 +7,16 @@
 .open-status { font-size: 0.8125rem; color: var(--muted); min-height: 1.2em; }
 .open-status.ok { color: var(--c-succeeded-fg); }
 .open-status.fail { color: var(--c-failed-fg); }
+/* compact: icon-only (label shows below 640px); the status text floats so it never shifts the row */
+.open-buttons.compact { flex-wrap: nowrap; position: relative; }
+.open-buttons.compact .open-group { background: transparent; border-color: transparent; padding: 0; gap: var(--s1); }
+.open-buttons.compact .open-group button { padding: 5px; border: 1px solid var(--border); background: var(--surface); }
+.open-buttons.compact .open-group button:hover:not(:disabled) { background: var(--surface-2); }
+.open-buttons.compact .open-lbl { display: none; }
+.open-buttons.compact .open-status { position: absolute; right: 0; top: 100%; margin-top: 2px; z-index: 1; background: var(--surface); padding: 0 var(--s1); border-radius: var(--r-sm); box-shadow: var(--shadow-lg); white-space: nowrap; }
+.open-buttons.compact .open-status:empty { display: none; }
+@media (max-width: 640px) {
+  .open-buttons.compact .open-group { gap: var(--s2); }
+  .open-buttons.compact .open-group button { padding: 5px var(--s3); }
+  .open-buttons.compact .open-lbl { display: inline; }
+}
